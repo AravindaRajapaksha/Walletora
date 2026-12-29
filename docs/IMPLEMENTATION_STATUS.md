@@ -1,0 +1,112 @@
+# Walletora — Implementation Status
+
+Last Updated: 2026-12-29
+
+## Phase Progress
+| Phase | Scope | Status | Verification |
+|---|---|---|---|
+| Phase 1 | Inspection, Gradle/Deps, Manifest Privacy, Branding, Design System, Docs | **COMPLETED** | Gradle Sync PASSED |
+| Phase 2 | Room v1 (22 Entities), SQLCipher, Double-Entry Ledger Engine & Tests | **COMPLETED** | 16/16 financial/ledger/security tests PASSED |
+| Phase 3 | Onboarding, Accounts, Cards, Cash Wallet, Transaction Flows | **COMPLETED** | Compiled, lint-checked, device-verified |
+| Phase 4 | Home Dashboard, History, Search, Categories, Recipients, Templates | **COMPLETED** | Compiled, lint-checked, device-verified |
+| Phase 5 | Loans, Credit Cards, KOKO Installments, Recurring Bills, Calendar | **COMPLETED** | Ledger tests + UI compiled cleanly |
+| Phase 6 | Reports, Charts, Budgets, Savings Goals, Safe-to-Spend, PDF/CSV/XLSX | **COMPLETED** | Exporter & calculator tests PASSED |
+| Phase 7 | Encrypted Attachments, Local Reminders, Backup/Restore, Privacy | **COMPLETED** | Crypto/backup tests + SQLCipher device test PASSED |
+| Phase 8 | Full Test Suite, Android Lint, Debug APK Build, Real Device Verification | **COMPLETED** | `testDebugUnitTest`, `lintDebug`, `assembleDebug`, `connectedDebugAndroidTest` PASSED |
+| Phase 9 | Critical Form UI/UX, Keyboard Management, State Preservation & Global Audit Fix | **COMPLETED** | 22/22 tests PASSED, live verified on Samsung SM-G990B2 |
+| Phase 10 | Conditional Fingerprint-Only Authentication Update | **COMPLETED** | 30/30 tests PASSED, 0 lint errors, live verified on Samsung SM-G990B2 (API 36) |
+| Phase 11 | Electric Indigo Brand & Professional UI/UX Update | **COMPLETED** | 34/34 tests PASSED, 0 lint errors, 32 Light/Dark screenshots verified, live verified on Samsung SM-G990B2 (API 36) |
+| Phase 12 | Critical Save-Close Fix & Daily Finance Workflow Update | **COMPLETED** | 47/47 tests PASSED (Tests A-J, Room v1->v2 migration, 7 post-save auto-close NavHost flows), 0 lint errors, live verified in-place on Samsung SM-G990B2 (API 36) |
+| Phase 13 | **Secure Account Management, Balance Correction, Data Reset & Practice Mode Update** | **COMPLETED** | 61/61 tests PASSED (Required Test Cases A–L + UI/security edge cases), 0 lint errors, live in-place verified on Samsung SM-G990B2 (API 36) |
+
+## Phase 13 — Secure Account Management, Balance Correction, Data Reset & Practice Mode Update
+- **Complete Report:** See `docs/DATA_MANAGEMENT_AND_PRACTICE_MODE_UPDATE.md`.
+- **Account Management & Safe Deletion (`AccountsScreens.kt`, `AccountManagementDialogs.kt`, `FinancialLedgerEngine.kt`):**
+  - Added full Account Management overflow menu & action controls (`Edit Account`, `Edit Opening Balance`, `Adjust Current Balance`, `Transaction History`, `Archive Account` / `Restore Account`, semantic red `Delete Account`) and linked card metadata editing (`EditCardFullScreenDialog`).
+  - Added ledger-safe compatible Account Type editing (`isAccountTypeChangeCompatible` / `updateAccountDetails`) preventing Asset↔Credit Card or Cash Wallet↔Bank transitions once history exists.
+  - Built full dependency inspection (`inspectAccountDeletionImpact`) and atomic safe deletion (`deleteAccountSafely`), blocking unsafe deletion when linked cross-account transfers, KOKO plans, loans, recurring bills, or savings goals exist, requiring exact `DELETE` typing + fresh fingerprint auth when active, and cleaning up encrypted attachments atomically.
+- **Dedicated Opening Balance & Balance Adjustment Corrections:**
+  - Built `EditOpeningBalanceDialog` with live chronological impact preview (`previewOpeningBalanceImpact`), correction reason, confirmation, and audit logging.
+  - Upgraded `AdjustCurrentBalanceDialog` with read-only recorded balance, real-world balance input, exact integer minor-unit difference & projected balance preview, reason preset chips, shortcuts to record missing expense/income instead, explicit confirmation, and fresh fingerprint auth when active.
+- **Data Management Settings, Selective Financial Reset & Factory Reset (`MoreAndSettingsScreens.kt`, `DataManagementDialogs.kt`, `BackupRestoreManager.kt`):**
+  - Built unified Data Management section (`Create Encrypted Backup`, `Restore Backup`, `Export Financial Data`, `Practice Mode`, `Reset Financial Data`, `Factory Reset`).
+  - Selective `resetFinancialDataOnly()` removes financial records & private receipts, cancels financial reminders, resets Cash Wallet to `0.00`, and preserves preferences, theme, profile, security policy, custom categories, and repaired templates (requires `RESET` + pre-reset backup opportunity + fresh fingerprint auth).
+  - Full `factoryResetAllData()` wipes Personal & Practice DBs, both attachment directories, custom categories, profile, preferences, and onboarding state, then re-evaluates conditional fingerprint auth cleanly (requires `RESET WALLETORA` + final confirmation + fresh fingerprint auth).
+- **Physically Isolated Practice Mode (`WalletoraAppContainer.kt`, `WalletoraDatabase.kt`, `PracticeSampleDataSeeder.kt`, `WalletoraViewModel.kt`, `WalletoraAppRoot.kt`):**
+  - Physically separate SQLCipher DB (`walletora_practice_ledger.db`) and isolated attachment directory (`attachments_practice/`), persisted `WorkspaceMode`, synchronous workspace-bound async writes (`runWorkspaceWrite`), Personal-only `WalletoraReminderWorker`, Personal-only encrypted backups rejecting Practice restore (`isPracticeWorkspace`), persistent amber `PracticeModeBanner` with open-form exit protection, and `[PRACTICE MODE]` labeled reports/exports.
+
+### Files Added / Modified in Phase 13
+- Added: `app/src/main/java/com/example/myapplication/walletora/data/local/PracticeSampleDataSeeder.kt`
+- Added: `app/src/main/java/com/example/myapplication/walletora/ui/screens/AccountManagementDialogs.kt`
+- Added: `app/src/main/java/com/example/myapplication/walletora/ui/screens/DataManagementDialogs.kt`
+- Added: `app/src/test/java/com/example/myapplication/walletora/DataManagementAndPracticeModeTest.kt`
+- Added: `docs/DATA_MANAGEMENT_AND_PRACTICE_MODE_UPDATE.md`
+- Modified: `FinancialEnums.kt`, `AppPreferencesStore.kt`, `EncryptedAttachmentStore.kt`, `KeystoreCryptoManager.kt`, `WalletoraDatabase.kt`, `CoreDao.kt`, `LedgerDao.kt`, `FinancialLedgerEngine.kt`, `WalletoraAppContainer.kt`, `WalletoraApplication.kt`, `WalletoraReminderSystem.kt`, `PortableBackupCodec.kt`, `BackupRestoreManager.kt`, `AppLockManager.kt`, `ReportExporters.kt`, `WalletoraViewModel.kt`, `WalletoraFormScaffold.kt`, `WalletoraComponents.kt`, `WalletoraAppRoot.kt`, `AccountsScreens.kt`, `MoreAndSettingsScreens.kt`, `ReportsAndPlanningScreens.kt`, `TransactionHistoryScreens.kt`
+- Updated: `docs/IMPLEMENTATION_STATUS.md`, `docs/ARCHITECTURE.md`, `docs/DATABASE_SCHEMA.md`, `docs/TEST_REPORT.md`
+
+## Phase 12 — Critical Bug Fixes & Daily Finance Workflow Update
+- **Complete Report:** See `docs/DAILY_FINANCE_WORKFLOW_UPDATE.md`.
+- **Save-Close Trap Permanently Resolved:** Refactored `WalletoraViewModel.runLedgerWrite` to run Room/ledger commits strictly on `Dispatchers.IO` and invoke `onSuccess`/`onError`/`showMessage` strictly on `Dispatchers.Main` (eliminating swallowed off-thread `NavController.popBackStack()` exceptions). Added `formSaved` clean-state transition, `rememberOneShotClose`, and non-conflicting `BackHandler(enabled = !showDiscardDialog)` in `WalletoraFormScaffold`.
+- **Opening Balance Date & Historical Dates:** Added `Opening Balance Date` (start-of-day normalized) to `AddAccountFormScreen` + guarded historical editing in `EditAccountScreen`, added historical date pickers across all remaining obligation/reconciliation/repayment forms, fixed UTC-midnight `DatePicker` alignment for `Asia/Colombo`, and enforced chronological running-balance & opening-date validation in `FinancialLedgerEngine`.
+- **Redesigned Payments & Transfers + Workflows:** Replaced technical transfer menu with `PaymentsAndTransfersScreen` (`Bank Transfer`, `Card Payment`, `ATM Withdrawal`, `KOKO Payment`, plus secondary `Between My Accounts`, `Cash Deposit`, and conditional `Between Cash Wallets` only when >1 wallet exists). Built dedicated `CardPaymentScreen`, `KokoPaymentQuickScreen`, upgraded `OnlineBankTransferScreen` (7 purposes including linked `DEBT_REPAYMENT` + Sri Lankan bank dropdown + projected balance preview), and auto-selected Cash Wallet on ATM Withdrawal & Cash Deposit.
+- **Multiple Expense Entry:** Upgraded `AddExpenseScreen` ("Add Expenses") with `Single Expense` / `Multiple Expenses` tabs, 19 quick presets mapped to existing categories (blank amounts, repeatable), mixed per-row payment methods/sources, live review & projected account breakdown, atomic `recordExpenseBatch`, and atomic `"Undo All"` (`voidExpenseBatch`).
+- **Room v1 -> v2 Non-Destructive Migration:** Added `batchId` column + index via `WalletoraDatabase.MIGRATION_1_2` (exported `2.json` alongside `1.json`), verified via migration test and live in-place upgrade on Samsung SM-G990B2 with 100% real user data preserved.
+
+## Phase 11 — Electric Indigo Brand & Professional UI/UX Update
+- **Complete Design Report:** See `docs/ELECTRIC_INDIGO_DESIGN_UPDATE.md`.
+- **Brand Transformation:** Replaced the green brand identity across Compose design tokens (`DesignTokens.kt`, `WalletoraTheme.kt`), XML themes/colors, adaptive launcher icon & splash screen (`#3730A3` bg + `#6366F1`/`#F4F5FF`/`#3730A3`/`#A5B4FC` preserved geometric wallet+`W` foreground), Bottom Navigation, Home hero balance card (`#3730A3` / `#FFFFFF` / `#D9DEFF` / `#A5B4FC`), Fingerprint Lock Screen, Charts (`ChartPalette`), and PDF (`#3730A3`/`#A5B4FC` on print-friendly white pages) & Excel `.xlsx` (`FF3730A3`) exports while preserving raw CSV exports, meaningful financial semantic colors (green income, red expense, amber warning, blue transfer), and all user-selected account/category colors.
+- **Additional UI & Auth Polish Found During Verification:**
+  - Expanded `AccountDetailScreen` balance card to full width (`Modifier.fillMaxWidth()`) and switched Settings Theme selector chips to a crisp single-line `LazyRow`.
+  - Fixed an OEM `BiometricPrompt` background-interruption edge case in `AppLockManager` (`promptInFlight` reset on `onAppBackgrounded()` + 500ms debounced `userInitiated` retry) caught during live testing on Samsung SM-G990B2.
+- **32 Screenshots Verified:** 16 Light Mode + 16 Dark Mode screenshots captured via `ElectricIndigoScreenshotTest` using isolated in-memory demonstration data into `docs/screenshots/electric-indigo/{light,dark}/`.
+- **Zero Data Disruption:** Zero DB resets, unchanged Room v1 schema, zero uninstalls, preserved `com.example.myapplication` package ID and SQLCipher encryption.
+
+## Phase 10 — Conditional Fingerprint Authentication Update
+
+### Authentication Behavior & Capability Detection
+- **Official Android APIs**: `AndroidFingerprintCapabilityProvider` checks `PackageManager.FEATURE_FINGERPRINT` first (ensuring devices without fingerprint hardware—including face-only phones or tablets—never activate lock requirements) and then calls `BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG)`.
+- **Strict Exclusions**: Explicitly excludes `DEVICE_CREDENTIAL` (no device pattern, PIN, or password fallback) and `BIOMETRIC_WEAK` (excludes Class 2 2D camera face unlock). All obsolete custom Walletora PIN/pattern controls and preference keys were removed and safely migrated via `AppPreferencesStore.migrateLegacyAuthPreferencesIfNeeded()` without touching any financial records.
+- **Device Scenarios Handled**:
+  - **Unsupported device (`HARDWARE_UNAVAILABLE`)**: Opens directly to Walletora with zero lock screen, zero warnings, no auto-lock, and fingerprint-specific Security settings hidden.
+  - **Supported hardware, no enrolled fingerprint (`NOT_ENROLLED`, never activated)**: Opens normally without forcing fingerprint setup; Security Settings shows a non-blocking informational `"Not Enrolled"` status.
+  - **Supported hardware with enrolled fingerprint (`AVAILABLE`)**: Automatically activates protection (`fingerprintProtectionActivated = true`), launches locked behind the branded `FingerprintLockScreen`, requests native `BiometricPrompt` (`BIOMETRIC_STRONG` + `"Cancel"`), and unlocks only after verified `onAuthenticationSucceeded`.
+  - **Security Edge Cases (Never Bypassed)**: Incorrect attempts, cancellation, Back presses, temporary hardware errors (`LOCKED_TEMPORARY_HARDWARE_ERROR`), temporary/permanent biometric lockout, and removed fingerprint enrollment after activation (`LOCKED_ENROLLMENT_REMOVED`) keep Walletora strictly locked without deleting financial data or offering custom PIN/pattern bypasses. Removed enrollment presents a clear recovery screen guiding re-enrollment in Android Security Settings + `"Check Fingerprint Status"`.
+- **Automatic Lock & Loop Prevention**:
+  - Locks on app launch, process restart, device restart, physical screen lock (`Intent.ACTION_SCREEN_OFF` dynamic receiver), and configurable background timeout (`Immediately` [default], `After 30 seconds`, `After 1 minute`, `After 5 minutes`).
+  - One-shot `prepareForExternalSystemFlow()` suppresses spurious immediate-lock loops when launching system photo/document pickers, SAF backup/restore, PDF/CSV/XLSX export/share, or notification permission dialogs (cleared immediately if `ACTION_SCREEN_OFF` fires).
+  - Non-destructive overlay in `WalletoraAppRoot` + `LocalWalletoraIsAppLocked` window-visibility preservation in `WalletoraFullScreenFormDialog` ensures unsaved form drafts and current navigation destination survive lock/unlock intact, while cold-start never composes financial UI before authentication.
+  - `MainActivity` enables `setRecentsScreenshotEnabled(false)` (Android 13+) for Recent Apps preview privacy whenever fingerprint protection or Screenshot Protection is active, preserving `FLAG_SECURE` when Screenshot Protection is enabled.
+
+### Files Modified / Added in Phase 10
+- Modified: `app/src/main/java/com/example/myapplication/walletora/domain/model/FinancialEnums.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/data/local/entity/CoreEntities.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/data/local/preferences/AppPreferencesStore.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/security/AppLockManager.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/di/WalletoraAppContainer.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/WalletoraApplication.kt`
+- Modified: `app/src/main/java/com/example/myapplication/MainActivity.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/WalletoraViewModel.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/components/WalletoraFormScaffold.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/navigation/WalletoraAppRoot.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/screens/OnboardingAndLockScreens.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/screens/MoreAndSettingsScreens.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/screens/ObligationsScreens.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/screens/ReportsAndPlanningScreens.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/screens/TransactionEntryScreens.kt`
+- Modified: `app/src/main/java/com/example/myapplication/walletora/ui/screens/TransactionHistoryScreens.kt`
+- Added: `app/src/test/java/com/example/myapplication/walletora/ConditionalFingerprintAuthTest.kt`
+- Updated: `docs/ARCHITECTURE.md`, `docs/IMPLEMENTATION_STATUS.md`, `docs/TEST_REPORT.md`
+
+## Preserved Environment & Output
+- Project Root: `D:/A +/Shehan/Coding/Shehan_Tools/Walletora`
+- Package / Application ID: `com.example.myapplication` (preserved; never uninstalled; SQLCipher DB & user data preserved)
+- AGP `9.5.3`, Gradle `9.6.0`, Kotlin `2.2.10` (built into AGP), KSP `2.3.16`, `minSdk = 29`, `compileSdk = 37`, `targetSdk = 37`, `androidx.biometric:biometric:1.4.0`
+- Room Schema Exports: `app/schemas/com.example.myapplication.walletora.data.local.WalletoraDatabase/1.json` & `2.json` (non-destructive `MIGRATION_1_2` verified live on device)
+- Updated Debug APK Output: `D:\A +\Shehan\Coding\Shehan_Tools\Walletora\app\build\outputs\apk\debug\app-debug.apk` (88,489,216 bytes / 84.39 MB, built 2026-12-29 18:05:26)
+- Verified Connected Device: Samsung SM-G990B2 (`RZCW91WH9BX`), Android 16 (API 36)
+
+## Platform & Recovery Limitations (Documented Honestly)
+- **Android Biometric Modality Limitation**: Android's `BiometricPrompt` API does not provide a universally enforced fingerprint-only selector on devices equipped with BOTH fingerprint hardware (`FEATURE_FINGERPRINT`) AND a Class 3 (`BIOMETRIC_STRONG`) 3D Face sensor. On standard Android devices where fingerprint is Class 3 and 2D face is Class 2 (verified on Samsung SM-G990B2: fingerprint `strength=15`, face `strength=255`), `BIOMETRIC_STRONG` cleanly enforces fingerprint-only authentication.
+- **Unrecoverable Hardware Failure After Activation**: Because custom PIN/pattern fallback is intentionally excluded, if a device's fingerprint sensor permanently fails hardware-wise after fingerprint protection was activated, the user cannot bypass the lock in-app and would need to restore their encrypted `.walletora` backup on a working device (or repair/re-enroll fingerprint on the device).
+- **Physical Finger Touch Verification**: Automated ADB tooling cannot synthesize a physical finger touch on the real optical fingerprint sensor of Samsung SM-G990B2; physical finger authentication & wrong-finger haptic verification should be performed directly by hand on the connected phone.
+- **Future Pre-Play-Store Items**: Release keystore signing & R8 release build verification (`assembleRelease`), physical testing on a second no-fingerprint device/emulator, and optional future Google Account encrypted backup via `BackupStorageProvider`.

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Walletora" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:windowBackground">@color/walletora_light_bg</item>
+    </style>
+
+    <style name="Theme.Walletora.Splash" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">@color/walletora_indigo</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/ic_walletora_splash</item>
+        <item name="postSplashScreenTheme">@style/Theme.Walletora</item>
+    </style>
+</resources>

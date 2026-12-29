@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="walletora_indigo">#FF3730A3</color>
+    <color name="walletora_indigo_secondary">#FF6366F1</color>
+    <color name="walletora_indigo_accent">#FFA5B4FC</color>
+    <color name="walletora_light_bg">#FFF4F5FC</color>
+    <color name="walletora_dark_bg">#FF131427</color>
+</resources>
