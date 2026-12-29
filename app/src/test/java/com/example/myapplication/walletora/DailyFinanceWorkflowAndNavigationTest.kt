@@ -646,7 +646,14 @@ class DailyFinanceWorkflowAndNavigationTest {
     @Test
     fun postSaveNavigation_addAccountExpenseIncomeTransferCardAndMultipleExpenses_autoCloseCleanlyWithoutDiscardDialog() {
         val container = WalletoraAppContainer(context, inMemoryForTest = true)
-        val viewModel = WalletoraViewModel(container)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val viewModel = androidx.lifecycle.ViewModelProvider(
+            vmStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = WalletoraViewModel(container) as T
+            }
+        )[WalletoraViewModel::class.java]
 
         runBlocking {
             container.seeder.ensureSeeded()
@@ -801,7 +808,10 @@ class DailyFinanceWorkflowAndNavigationTest {
             }
             composeRule.onNodeWithText("Discard changes?").assertDoesNotExist()
         } finally {
-            container.database.close()
+            vmStore.clear()
+            ShadowLooper.idleMainLooper()
+            container.personalWorkspace.database.close()
+            container.practiceWorkspace.database.close()
         }
     }
 
@@ -811,7 +821,14 @@ class DailyFinanceWorkflowAndNavigationTest {
     @Test
     fun paymentsAndTransfersMenu_hidesBetweenCashWalletsForSingleWalletAndShowsWhenMultipleExist() {
         val container = WalletoraAppContainer(context, inMemoryForTest = true)
-        val viewModel = WalletoraViewModel(container)
+        val vmStore = androidx.lifecycle.ViewModelStore()
+        val viewModel = androidx.lifecycle.ViewModelProvider(
+            vmStore,
+            object : androidx.lifecycle.ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T = WalletoraViewModel(container) as T
+            }
+        )[WalletoraViewModel::class.java]
         runBlocking {
             container.seeder.ensureSeeded()
             container.appLockManager.evaluateOnAppStart()
@@ -867,7 +884,10 @@ class DailyFinanceWorkflowAndNavigationTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Between Cash Wallets").performScrollTo().assertIsDisplayed()
         } finally {
-            container.database.close()
+            vmStore.clear()
+            ShadowLooper.idleMainLooper()
+            container.personalWorkspace.database.close()
+            container.practiceWorkspace.database.close()
         }
     }
 }

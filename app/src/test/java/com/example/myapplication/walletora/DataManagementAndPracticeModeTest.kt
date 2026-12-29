@@ -69,10 +69,21 @@ class DataManagementAndPracticeModeTest {
 
     private lateinit var context: Context
     private lateinit var container: WalletoraAppContainer
+    private lateinit var viewModelStore: androidx.lifecycle.ViewModelStore
+
+    private fun createManagedViewModel(): WalletoraViewModel {
+        val factory = object : androidx.lifecycle.ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <T : androidx.lifecycle.ViewModel> create(modelClass: Class<T>): T =
+                WalletoraViewModel(container) as T
+        }
+        return androidx.lifecycle.ViewModelProvider(viewModelStore, factory)["vm_${System.nanoTime()}", WalletoraViewModel::class.java]
+    }
 
     @Before
     fun setUp() = runBlocking {
         context = ApplicationProvider.getApplicationContext()
+        viewModelStore = androidx.lifecycle.ViewModelStore()
         container = WalletoraAppContainer(context, inMemoryForTest = true)
         container.preferencesStore.clearAllPreferencesForReset()
         container.personalWorkspace.attachmentStore.clearAllAttachments()
@@ -83,6 +94,8 @@ class DataManagementAndPracticeModeTest {
 
     @After
     fun tearDown() = runBlocking {
+        viewModelStore.clear()
+        ShadowLooper.idleMainLooper()
         container.personalWorkspace.attachmentStore.clearAllAttachments()
         container.practiceWorkspace.attachmentStore.clearAllAttachments()
         container.personalWorkspace.database.close()
@@ -868,7 +881,7 @@ class DataManagementAndPracticeModeTest {
                 CreateAccountRequest(bankName = "BOC", nickname = "Test Delete UI", accountType = AccountType.SAVINGS, openingBalanceMinor = 0L)
             ) as LedgerResult.Success).data
         }
-        val vm = WalletoraViewModel(container)
+        val vm = createManagedViewModel()
 
         composeRule.setContent {
             WalletoraTheme(themeMode = ThemeMode.LIGHT) {
@@ -916,7 +929,7 @@ class DataManagementAndPracticeModeTest {
 
     @Test
     fun testUi_resetFinancialDataDialog_requiresExactRESET() {
-        val vm = WalletoraViewModel(container)
+        val vm = createManagedViewModel()
         composeRule.setContent {
             WalletoraTheme(themeMode = ThemeMode.DARK) {
                 ResetFinancialDataDialog(
@@ -943,7 +956,7 @@ class DataManagementAndPracticeModeTest {
 
     @Test
     fun testUi_factoryResetDialog_requiresExactRESETWALLETORA() {
-        val vm = WalletoraViewModel(container)
+        val vm = createManagedViewModel()
         composeRule.setContent {
             WalletoraTheme(themeMode = ThemeMode.LIGHT) {
                 FactoryResetDialog(

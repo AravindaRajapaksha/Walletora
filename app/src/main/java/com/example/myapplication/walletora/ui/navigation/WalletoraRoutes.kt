@@ -55,4 +55,5 @@ object WalletoraRoutes {
     const val TEMPLATES = "templates"
     const val RECEIPT_GALLERY = "receipt_gallery"
     const val SETTINGS = "settings"
+    const val APPEARANCE = "appearance"
 }

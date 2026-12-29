@@ -1,6 +1,8 @@
 package com.example.myapplication.walletora.ui.theme
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
@@ -10,11 +12,20 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.core.view.WindowCompat
 import com.example.myapplication.walletora.domain.model.ThemeMode
+
+val LocalWalletoraIsDarkTheme = staticCompositionLocalOf { false }
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 private val WalletoraLightColorScheme = lightColorScheme(
     primary = WalletoraBrandColors.ElectricIndigo,
@@ -125,7 +136,7 @@ fun WalletoraTheme(
     val view = LocalView.current
     if (!view.isInEditMode) {
         SideEffect {
-            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val window = view.context.findActivity()?.window ?: return@SideEffect
             val controller = WindowCompat.getInsetsController(window, view)
             controller.isAppearanceLightStatusBars = !darkTheme
             controller.isAppearanceLightNavigationBars = !darkTheme
@@ -136,6 +147,7 @@ fun WalletoraTheme(
         LocalWalletoraColors provides semanticColors,
         LocalWalletoraNumericStyles provides DefaultNumericStyles,
         LocalReducedMotion provides reducedMotion,
+        LocalWalletoraIsDarkTheme provides darkTheme,
     ) {
         MaterialTheme(
             colorScheme = colorScheme,

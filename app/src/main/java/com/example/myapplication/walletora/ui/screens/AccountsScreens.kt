@@ -350,6 +350,7 @@ fun AddAccountScreen(
     AddAccountFormScreen(
         initialTypeName = initialTypeName,
         currency = state.prefs.currency,
+        dateFormat = state.prefs.dateFormat,
         isSaving = state.isSaving,
         formSaved = formSaved,
         onBack = closeOnce,
@@ -373,6 +374,7 @@ fun AddAccountFormScreen(
     onBack: () -> Unit,
     onSubmit: (CreateAccountRequest) -> Unit,
     formSaved: Boolean = false,
+    dateFormat: DateFormatOption = DateFormatOption.DD_MMM_YYYY,
 ) {
     val startType = remember(initialTypeName) {
         runCatching { AccountType.valueOf(initialTypeName) }.getOrDefault(AccountType.SAVINGS)
@@ -571,17 +573,15 @@ fun AddAccountFormScreen(
                 errorMessage = if (openingBalanceInput.isNotBlank()) (openingParse as? Money.ParseResult.Error)?.message else null,
                 imeAction = ImeAction.Next,
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             LocalDatePickerButton(
                 label = "Opening Balance Date",
                 selectedDate = openingDate,
+                dateFormat = dateFormat,
+                allowFutureDates = false,
+                showQuickChips = true,
+                supportingText = "Enter the balance your account had at the beginning of the selected date, before recording that day's transactions.",
                 onDateSelected = { openingDateEpochDay = it.toEpochDay(); errorText = null },
-            )
-            Spacer(Modifier.height(6.dp))
-            Text(
-                text = "Enter the balance your account had at the beginning of the selected date, before transactions recorded for that day.",
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             if (accountType == AccountType.CREDIT_CARD) {
@@ -946,6 +946,9 @@ fun EditAccountScreen(
             LocalDatePickerButton(
                 label = "Opening Balance Date",
                 selectedDate = openingDate,
+                dateFormat = state.prefs.dateFormat,
+                allowFutureDates = false,
+                showQuickChips = true,
                 onDateSelected = { openingDateEpochDay = it.toEpochDay() },
             )
             if (nonOpeningTxCount > 0 && openingChanged) {
@@ -1774,7 +1777,9 @@ private fun CreditCardRepaymentFullScreenDialog(
     var amountInput by rememberSaveable(creditCard.account.id) { mutableStateOf(initAmount) }
     var feeInput by rememberSaveable(creditCard.account.id) { mutableStateOf("") }
     var payingAccId by rememberSaveable(creditCard.account.id) { mutableStateOf(payingAccounts.firstOrNull()?.account?.id) }
-    var occurredAtMillis by rememberSaveable(creditCard.account.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable(creditCard.account.id) {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var notes by rememberSaveable(creditCard.account.id) { mutableStateOf("") }
     val parsedAmt = Money.parseToMinorUnits(amountInput)
     val idempotencyKey = rememberSaveable(creditCard.account.id) { UUID.randomUUID().toString() }
@@ -1841,6 +1846,7 @@ private fun CreditCardRepaymentFullScreenDialog(
             )
             Spacer(Modifier.height(12.dp))
             DateAndTimePickerRow(
+                label = "Payment Date",
                 dateMillis = occurredAtMillis,
                 dateFormat = dateFormat,
                 onDateTimeChanged = { occurredAtMillis = it },

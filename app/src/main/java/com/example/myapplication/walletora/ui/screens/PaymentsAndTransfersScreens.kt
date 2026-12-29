@@ -35,6 +35,7 @@ import com.example.myapplication.walletora.ui.WalletoraUiState
 import com.example.myapplication.walletora.ui.WalletoraViewModel
 import com.example.myapplication.walletora.ui.components.*
 import com.example.myapplication.walletora.ui.theme.*
+import java.time.LocalDate
 import java.util.UUID
 
 /**
@@ -343,6 +344,7 @@ fun CardPaymentScreen(
     viewModel: WalletoraViewModel,
     onBack: () -> Unit,
     onOpenAddAccount: (AccountType) -> Unit,
+    onFixOpeningBalanceDate: ((String) -> Unit)? = null,
 ) {
     val currency = state.prefs.currency
     val hide = state.prefs.hideBalances
@@ -422,10 +424,13 @@ fun CardPaymentScreen(
     var merchant by rememberSaveable { mutableStateOf("") }
     var amountInput by rememberSaveable { mutableStateOf("") }
     var selectedCategoryId by rememberSaveable { mutableStateOf(expenseCategories.firstOrNull()?.id) }
-    var occurredAtMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var reference by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf("") }
     var allowNegative by rememberSaveable { mutableStateOf(false) }
+    var allowPredatingOpening by rememberSaveable { mutableStateOf(false) }
     var attachedUriStrings by rememberSaveable { mutableStateOf(emptyList<String>()) }
     var showAddCardDialog by rememberSaveable { mutableStateOf(false) }
     var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -481,6 +486,7 @@ fun CardPaymentScreen(
                     referenceNumber = reference.trim().ifBlank { null },
                     notes = notes.trim().ifBlank { null },
                     allowNegativeBalance = allowNegative,
+                    allowPredatingOpening = allowPredatingOpening,
                     idempotencyKey = idempotencyKey,
                 ),
                 attachmentUris = attachedUriStrings.map(Uri::parse),
@@ -635,6 +641,15 @@ fun CardPaymentScreen(
             )
         }
 
+        WalletoraCard {
+            DateAndTimePickerRow(
+                label = "Payment Date",
+                dateMillis = occurredAtMillis,
+                dateFormat = state.prefs.dateFormat,
+                onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
+            )
+        }
+
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Expense Category", style = MaterialTheme.typography.labelLarge)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -710,12 +725,6 @@ fun CardPaymentScreen(
             }
         }
 
-        DateAndTimePickerRow(
-            dateMillis = occurredAtMillis,
-            dateFormat = state.prefs.dateFormat,
-            onDateTimeChanged = { occurredAtMillis = it },
-        )
-
         WalletoraTextField(
             value = reference,
             onValueChange = { reference = it },
@@ -747,6 +756,28 @@ fun CardPaymentScreen(
         inlineError?.let { err ->
             WalletoraCard(containerColor = semantic.expenseContainer) {
                 Text(err, color = semantic.expense, style = MaterialTheme.typography.bodySmall)
+                if (err.contains("opening balance date", ignoreCase = true)) {
+                    selectedCard?.accountItem?.account?.id?.let { accId ->
+                        onFixOpeningBalanceDate?.let { fix ->
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { fix(accId) },
+                                shape = RoundedCornerShape(WalletoraRadius.input),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Adjust Account Opening Balance Date")
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Allow predating opening balance", style = MaterialTheme.typography.labelSmall)
+                        Switch(checked = allowPredatingOpening, onCheckedChange = { allowPredatingOpening = it; inlineError = null })
+                    }
+                }
             }
         }
     }

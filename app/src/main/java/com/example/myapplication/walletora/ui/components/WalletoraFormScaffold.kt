@@ -399,6 +399,7 @@ fun WalletoraFullScreenFormDialog(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val isAppLocked = LocalWalletoraIsAppLocked.current
+    val isDarkTheme = com.example.myapplication.walletora.ui.theme.LocalWalletoraIsDarkTheme.current
     Dialog(
         onDismissRequest = { /* Controlled strictly via BackHandler + TopAppBar/Cancel */ },
         properties = DialogProperties(
@@ -419,6 +420,9 @@ fun WalletoraFullScreenFormDialog(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                 )
                 dialogWindow.decorView.visibility = if (isAppLocked) View.INVISIBLE else View.VISIBLE
+                val controller = WindowCompat.getInsetsController(dialogWindow, view)
+                controller.isAppearanceLightStatusBars = !isDarkTheme
+                controller.isAppearanceLightNavigationBars = !isDarkTheme
             }
         }
         WalletoraFormScreenScaffold(

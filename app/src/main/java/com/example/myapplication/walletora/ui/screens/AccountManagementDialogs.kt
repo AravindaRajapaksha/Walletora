@@ -149,6 +149,9 @@ fun EditOpeningBalanceDialog(
             LocalDatePickerButton(
                 label = "Opening Balance Date",
                 selectedDate = selectedDate,
+                dateFormat = state.prefs.dateFormat,
+                allowFutureDates = false,
+                showQuickChips = true,
                 onDateSelected = { openingEpochDay = it.toEpochDay() },
             )
             Spacer(Modifier.height(12.dp))
@@ -283,7 +286,9 @@ fun AdjustCurrentBalanceDialog(
     var actualInput by rememberSaveable(acc.id, "adj_actual") { mutableStateOf(initialVal) }
     var selectedReason by rememberSaveable(acc.id, "adj_reason") { mutableStateOf(BalanceAdjustmentReasons.presets.first()) }
     var note by rememberSaveable(acc.id, "adj_note") { mutableStateOf("") }
-    var occurredAtMillis by rememberSaveable(acc.id, "adj_date") { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable(acc.id, "adj_date") {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var showConfirm by rememberSaveable(acc.id, "adj_confirm") { mutableStateOf(false) }
     var formSaved by rememberSaveable(acc.id, "adj_saved") { mutableStateOf(false) }
     val idempotencyKey = rememberSaveable(acc.id, "adj_idem") { UUID.randomUUID().toString() }
@@ -379,6 +384,7 @@ fun AdjustCurrentBalanceDialog(
             )
             Spacer(Modifier.height(12.dp))
             DateAndTimePickerRow(
+                label = "Effective Adjustment Date",
                 dateMillis = occurredAtMillis,
                 dateFormat = state.prefs.dateFormat,
                 onDateTimeChanged = { occurredAtMillis = it },

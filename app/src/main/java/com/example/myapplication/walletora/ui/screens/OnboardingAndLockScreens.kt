@@ -37,6 +37,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
 import com.example.myapplication.R
+import com.example.myapplication.walletora.domain.calculator.RecurrenceDateCalculator
 import com.example.myapplication.walletora.domain.ledger.CreateAccountRequest
 import com.example.myapplication.walletora.domain.model.*
 import com.example.myapplication.walletora.security.AppLockState
@@ -45,8 +46,10 @@ import com.example.myapplication.walletora.security.LockMode
 import com.example.myapplication.walletora.ui.WalletoraUiState
 import com.example.myapplication.walletora.ui.WalletoraViewModel
 import com.example.myapplication.walletora.ui.components.AmountInputField
+import com.example.myapplication.walletora.ui.components.LocalDatePickerButton
 import com.example.myapplication.walletora.ui.components.WalletoraCard
 import com.example.myapplication.walletora.ui.components.WalletoraTextField
+import java.time.LocalDate
 import com.example.myapplication.walletora.ui.theme.WalletoraBrandColors
 import com.example.myapplication.walletora.ui.theme.WalletoraRadius
 import com.example.myapplication.walletora.ui.theme.WalletoraSpacing
@@ -61,15 +64,21 @@ fun OnboardingScreen(
     var step by rememberSaveable { mutableIntStateOf(0) }
     var displayName by rememberSaveable { mutableStateOf("") }
     var selectedThemeName by rememberSaveable { mutableStateOf(state.prefs.themeMode.name) }
+    val todayEpochDay = remember { LocalDate.now().toEpochDay() }
     var cashBalanceInput by rememberSaveable { mutableStateOf("") }
+    var cashOpeningEpochDay by rememberSaveable { mutableLongStateOf(todayEpochDay) }
     var addFirstBank by rememberSaveable { mutableStateOf(false) }
     var selectedBankCode by rememberSaveable { mutableStateOf(WalletoraPresets.sriLankanBanks.first().shortCode) }
     var customBankName by rememberSaveable { mutableStateOf("") }
     var bankNickname by rememberSaveable { mutableStateOf("Primary Savings") }
     var bankAccountTypeName by rememberSaveable { mutableStateOf(AccountType.SAVINGS.name) }
     var bankBalanceInput by rememberSaveable { mutableStateOf("") }
+    var bankOpeningEpochDay by rememberSaveable { mutableLongStateOf(todayEpochDay) }
     var bankLastFour by rememberSaveable { mutableStateOf("") }
     var validationError by rememberSaveable { mutableStateOf<String?>(null) }
+
+    val cashOpeningDate = remember(cashOpeningEpochDay) { LocalDate.ofEpochDay(cashOpeningEpochDay) }
+    val bankOpeningDate = remember(bankOpeningEpochDay) { LocalDate.ofEpochDay(bankOpeningEpochDay) }
 
     val selectedTheme = runCatching { ThemeMode.valueOf(selectedThemeName) }.getOrDefault(state.prefs.themeMode)
     val selectedBankPreset = WalletoraPresets.sriLankanBanks.find { it.shortCode == selectedBankCode }
@@ -316,6 +325,17 @@ fun OnboardingScreen(
                             },
                             label = "Opening physical cash (optional)",
                         )
+                        if (cashBalanceInput.isNotBlank()) {
+                            Spacer(Modifier.height(10.dp))
+                            LocalDatePickerButton(
+                                label = "Cash Opening Balance Date",
+                                selectedDate = cashOpeningDate,
+                                dateFormat = state.prefs.dateFormat,
+                                allowFutureDates = false,
+                                showQuickChips = true,
+                                onDateSelected = { cashOpeningEpochDay = it.toEpochDay() },
+                            )
+                        }
                     }
 
                     // Optional First Bank Account
@@ -403,8 +423,17 @@ fun OnboardingScreen(
                                     bankBalanceInput = it
                                     validationError = null
                                 },
-                                label = "Current recorded balance (optional)",
+                                label = "Opening balance (optional)",
                                 imeAction = ImeAction.Next,
+                            )
+                            Spacer(Modifier.height(10.dp))
+                            LocalDatePickerButton(
+                                label = "Opening Balance Date",
+                                selectedDate = bankOpeningDate,
+                                dateFormat = state.prefs.dateFormat,
+                                allowFutureDates = false,
+                                showQuickChips = true,
+                                onDateSelected = { bankOpeningEpochDay = it.toEpochDay() },
                             )
                             Spacer(Modifier.height(8.dp))
                             WalletoraTextField(
@@ -482,6 +511,7 @@ fun OnboardingScreen(
                                     nickname = bankNickname.trim(),
                                     accountType = bankAccountType,
                                     openingBalanceMinor = bankMinor,
+                                    openingBalanceDateMillis = RecurrenceDateCalculator.localDateToStartOfDayMillis(bankOpeningDate),
                                     currency = Money.DEFAULT_CURRENCY,
                                     maskedAccountEnding = bankLastFour.ifBlank { null },
                                     colorHex = selectedBankPreset.defaultColorHex,
@@ -494,6 +524,7 @@ fun OnboardingScreen(
                                 themeMode = selectedTheme,
                                 initialCashBalanceMinor = cashMinor,
                                 firstBankRequest = bankReq,
+                                initialCashOpeningDateMillis = RecurrenceDateCalculator.localDateToStartOfDayMillis(cashOpeningDate),
                                 onComplete = onFinished,
                             )
                         },

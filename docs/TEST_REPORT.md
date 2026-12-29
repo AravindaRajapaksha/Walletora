@@ -3,9 +3,18 @@
 Last Executed: 2026-12-29
 
 ## 1. Automated Unit, Robolectric Integration, Migration & Compose UI Tests (`:app:testDebugUnitTest`)
-**Result: PASSED (61 tests executed, 0 failed, 0 skipped)**
+**Result: PASSED (68 tests executed, 0 failed, 0 skipped)**
 
-### `DataManagementAndPracticeModeTest` (14 new tests — Phase 13)
+### `DateSelectionAndThemeTest` (7 new tests — Phase 14)
+- `section19_requiredHistoricalFinancialScenario_producesExactBalancesReportsAndExports` — **PASSED** (Opening LKR 5,000 Dec 22 + Salary LKR 65,000 Dec 22 − Food LKR 500 Dec 23 − Transport LKR 200 Dec 24 − Card Payment LKR 3,500 Dec 26 − Existing KOKO Repayment LKR 6,000 Dec 28, entered Dec 29 -> Final balance `LKR 59,800`, Earned income `LKR 65,000`, External outflow `LKR 10,200`, Ordinary expenses `LKR 4,200`, Dec 29 daily report `0` income/`0` expense, CSV/PDF/XLSX exports exact effective dates with zero invented times)
+- `section20_editExistingOrdinaryAndLinkedTransactionDates_updatesReportsWithoutDuplicateDeduction` — **PASSED** (Editing ordinary expense Dec 24 -> Dec 22 and linked KOKO installment repayment Dec 27 -> Dec 25 refreshes daily reports and `paidAtMillis` without duplicate deductions or changing scheduled due date Dec 28)
+- `section20_futureCompletedDatesRejected_andPredatingOpeningBalanceHandledCleanly` — **PASSED** (Future opening balances/expenses/income rejected, future scheduled bills allowed, predating blocked with opening-date explanation and unblocked cleanly after adjusting opening balance date)
+- `section20_multipleExpensesBatchWithMixedHistoricalDates_andTimezoneSafetyAcrossYearBoundary` — **PASSED** (5-row mixed historical batch updates Dec 22/23/24/25 daily reports independently; `Asia/Colombo` <-> `UTC` timezone shift across `2025-12-31` keeps exact `LocalDate` and never invents wall-clock time)
+- `section20_dateSelectorQuickChips_updateDateWithoutClosingParentFormOrWipingDraft` — **PASSED** (`Today` / `Yesterday` / `Choose Date` quick chips update date without closing parent form, wiping draft note, or inventing time)
+- `section21_appearanceScreen_displaysAllThreeOptionsAndPersistsAcrossRestart` — **PASSED** (Dedicated `AppearanceScreenContent` renders `Light Mode`, `Dark Mode`, `System Default` / `Match Device Theme`, updates Electric Indigo Light/Dark tokens immediately, and persists via `AppPreferencesStore`)
+- `section21_lockScreenAndFormDraft_preserveStateAcrossLightDarkThemeSwitch` — **PASSED** (`FingerprintLockContent` and `rememberSaveable` form drafts survive dynamic Light <-> Dark theme toggles cleanly)
+
+### `DataManagementAndPracticeModeTest` (14 tests — Phase 13)
 - `testA_deleteEmptyAndOpeningOnlyAccount_removesLinkedCardsAndClearsTemplateRefs` — **PASSED** (empty account deleted atomically, linked card deleted, template account reference cleared, `ACCOUNT_DELETED` logged, ledger balanced)
 - `testB_deleteAccountWithLinkedTransfersLoansKokoAndBills_blockedAndBalancesIntact` — **PASSED** (linked cross-account transfer, KOKO plan, personal loan, recurring bill, and Default Cash Wallet all blocked with clear reasons & zero balance corruption; standalone own-account expense + encrypted receipt cascade-deleted atomically with file cleanup)
 - `testC_balanceAdjustment_exactMinorUnitsAndZeroFabricatedIncomeOrExpense` — **PASSED** (`LKR 45,000` -> `LKR 42,500` records `-LKR 2,500` `BALANCE_ADJUSTMENT` with exact closing balance `LKR 42,500`, zero earned income/expense, and idempotency deduplication)
@@ -119,8 +128,8 @@ Last Executed: 2026-12-29
 - `:app:compileDebugUnitTestKotlin`: **PASSED** (0 errors)
 - `:app:lintDebug`: **PASSED** (0 errors, 16 non-blocking warnings)
 - `:app:assembleDebug`: **PASSED**
-- Updated Debug APK: `D:\A +\Shehan\Coding\Shehan_Tools\Walletora\app\build\outputs\apk\debug\app-debug.apk` (88,489,216 bytes / 84.39 MB, 2026-12-29 18:05:26)
-- Live In-Place Device Verification (Phase 13): Deployed to Samsung SM-G990B2 (`RZCW91WH9BX`, Android 16 / API 36) without uninstall or DB reset; verified clean SQLCipher database keying (`Database keying operation returned:0`), zero runtime crashes, and native fingerprint-only `BiometricPrompt` preserving real personal data untouched.
+- Updated Debug APK: `D:\A +\Shehan\Coding\Shehan_Tools\Walletora\app\build\outputs\apk\debug\app-debug.apk` (88,451,700 bytes / 84.35 MB, 2026-12-29 19:30:33)
+- Live In-Place Device Verification (Phase 14): Deployed in-place to Samsung SM-G990B2 (`RZCW91WH9BX`, Android 16 / API 36) without uninstall or DB reset; verified clean SQLCipher DB keying (`Database keying operation returned:0`), preserved user accounts (`Cash Wallet`, `Bank of Ceylon (BOC) — Main Account`) & `Hide balances` preference, live `Settings & Security -> Appearance` Light Mode instant switch (including dark status bar icons) + System Default restore, and live `Add Income -> Income Date` card (`Today` / `Yesterday` / `Choose Date`) + Electric Indigo Calendar `DatePickerDialog` with future dates disabled.
 - Note on `:app:connectedDebugAndroidTest`: Intentionally NOT re-run against the user's connected phone because `WalletoraInstrumentedTest` invokes `resetAllFinancialData()`, which would violate the strict requirement not to reset the user's existing database.
 
 ## 4. Recommended Manual Hand Checks on Physical Devices

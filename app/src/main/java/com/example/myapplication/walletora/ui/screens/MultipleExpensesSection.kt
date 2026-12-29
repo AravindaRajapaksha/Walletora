@@ -33,6 +33,7 @@ import com.example.myapplication.walletora.ui.WalletoraUiState
 import com.example.myapplication.walletora.ui.WalletoraViewModel
 import com.example.myapplication.walletora.ui.components.*
 import com.example.myapplication.walletora.ui.theme.*
+import java.time.LocalDate
 import java.util.UUID
 
 /**
@@ -130,7 +131,9 @@ fun MultipleExpensesScreenContent(
         state.templates.filter { it.transactionType == TransactionType.EXPENSE }
     }
 
-    var sharedDateMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var sharedDateMillis by rememberSaveable {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var defaultMethodName by rememberSaveable { mutableStateOf(PaymentMethod.CASH.name) }
     val defaultMethod = runCatching { PaymentMethod.valueOf(defaultMethodName) }.getOrDefault(PaymentMethod.CASH)
 
@@ -393,6 +396,7 @@ fun MultipleExpensesScreenContent(
             Text("Shared Defaults (Applies to All Rows Unless Overridden)", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(10.dp))
             DateAndTimePickerRow(
+                label = "Shared Expense Date",
                 dateMillis = sharedDateMillis,
                 dateFormat = state.prefs.dateFormat,
                 onDateTimeChanged = { sharedDateMillis = it; inlineError = null },
@@ -760,6 +764,39 @@ private fun MultipleExpenseRowCard(
 
         Spacer(Modifier.height(8.dp))
 
+        // Always-visible Row Effective Date Chip (tap to override this row's individual date!)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WalletoraCompactDateChip(
+                selectedDate = WalletoraDateHelper.toLocalDate(effectiveDateMillis),
+                isOverridden = row.dateOverrideMillis != null,
+                dateFormat = dateFormat,
+                onDateSelected = { pickedDate ->
+                    val existingTime = WalletoraDateHelper.extractExplicitTimeOrNull(effectiveDateMillis)
+                    onChange(
+                        row.copy(
+                            dateOverrideMillis = WalletoraDateHelper.combineDateAndOptionalTime(pickedDate, existingTime)
+                        )
+                    )
+                },
+                onResetToShared = if (row.dateOverrideMillis != null) {
+                    { onChange(row.copy(dateOverrideMillis = null)) }
+                } else null,
+            )
+            if (row.dateOverrideMillis == null) {
+                Text(
+                    text = "Tap date to override row",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+
         // Compact category chips strip
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(expenseCategories, key = { "${row.rowId}_${it.id}" }) { cat ->
@@ -872,6 +909,7 @@ private fun MultipleExpenseRowCard(
                     imeAction = ImeAction.Done,
                 )
                 DateAndTimePickerRow(
+                    label = "Row Expense Date",
                     dateMillis = effectiveDateMillis,
                     dateFormat = dateFormat,
                     onDateTimeChanged = { onChange(row.copy(dateOverrideMillis = it)) },

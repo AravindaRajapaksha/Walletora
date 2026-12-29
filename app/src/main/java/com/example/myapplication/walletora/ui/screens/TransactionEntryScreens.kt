@@ -227,6 +227,7 @@ fun AddExpenseScreen(
     duplicateTxId: String? = null,
     initialMultipleMode: Boolean = false,
     onBack: () -> Unit,
+    onFixOpeningBalanceDate: ((String) -> Unit)? = null,
 ) {
     var multipleMode by rememberSaveable { mutableStateOf(initialMultipleMode && initialTemplateId == null && duplicateTxId == null) }
 
@@ -284,7 +285,9 @@ fun AddExpenseScreen(
     }
     var selectedCardId by rememberSaveable { mutableStateOf<String?>(null) }
     var merchant by rememberSaveable { mutableStateOf(startMerchant) }
-    var occurredAtMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var reference by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf(startNotes) }
     var allowOverdraft by rememberSaveable { mutableStateOf(false) }
@@ -427,6 +430,16 @@ fun AddExpenseScreen(
             }
         }
 
+        // Prominent Transaction Date Card (immediately visible without scrolling past notes/receipts)
+        WalletoraCard {
+            DateAndTimePickerRow(
+                label = "Transaction Date",
+                dateMillis = occurredAtMillis,
+                dateFormat = state.prefs.dateFormat,
+                onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
+            )
+        }
+
         // Category Selection
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text("Category", style = MaterialTheme.typography.labelLarge)
@@ -541,12 +554,6 @@ fun AddExpenseScreen(
             imeAction = ImeAction.Next,
         )
 
-        DateAndTimePickerRow(
-            dateMillis = occurredAtMillis,
-            dateFormat = state.prefs.dateFormat,
-            onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
-        )
-
         WalletoraTextField(
             value = reference,
             onValueChange = { reference = it },
@@ -579,6 +586,18 @@ fun AddExpenseScreen(
             WalletoraCard(containerColor = semantic.expenseContainer) {
                 Text(err, color = semantic.expense, style = MaterialTheme.typography.bodySmall)
                 if (err.contains("opening balance date", ignoreCase = true)) {
+                    selectedAccountId?.let { accId ->
+                        onFixOpeningBalanceDate?.let { fix ->
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { fix(accId) },
+                                shape = RoundedCornerShape(WalletoraRadius.input),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Adjust Account Opening Balance Date")
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -620,6 +639,7 @@ fun OnlineBankTransferScreen(
     state: WalletoraUiState,
     viewModel: WalletoraViewModel,
     onBack: () -> Unit,
+    onFixOpeningBalanceDate: ((String) -> Unit)? = null,
 ) {
     val currency = state.prefs.currency
     val hide = state.prefs.hideBalances
@@ -654,7 +674,9 @@ fun OnlineBankTransferScreen(
     var amountInput by rememberSaveable { mutableStateOf("") }
     var feeInput by rememberSaveable { mutableStateOf("") }
     var selectedCategoryId by rememberSaveable { mutableStateOf(expenseCategories.firstOrNull()?.id) }
-    var occurredAtMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var reference by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf("") }
     var allowNegative by rememberSaveable { mutableStateOf(false) }
@@ -1028,11 +1050,14 @@ fun OnlineBankTransferScreen(
             }
         }
 
-        DateAndTimePickerRow(
-            dateMillis = occurredAtMillis,
-            dateFormat = state.prefs.dateFormat,
-            onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
-        )
+        WalletoraCard {
+            DateAndTimePickerRow(
+                label = "Transfer Date",
+                dateMillis = occurredAtMillis,
+                dateFormat = state.prefs.dateFormat,
+                onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
+            )
+        }
 
         WalletoraTextField(
             value = reference,
@@ -1065,6 +1090,18 @@ fun OnlineBankTransferScreen(
             WalletoraCard(containerColor = semantic.expenseContainer) {
                 Text(err, color = semantic.expense, style = MaterialTheme.typography.bodySmall)
                 if (err.contains("opening balance date", ignoreCase = true)) {
+                    senderAccountId?.let { accId ->
+                        onFixOpeningBalanceDate?.let { fix ->
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { fix(accId) },
+                                shape = RoundedCornerShape(WalletoraRadius.input),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Adjust Account Opening Balance Date")
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1084,6 +1121,7 @@ fun AddIncomeScreen(
     state: WalletoraUiState,
     viewModel: WalletoraViewModel,
     onBack: () -> Unit,
+    onFixOpeningBalanceDate: ((String) -> Unit)? = null,
 ) {
     val semantic = WalletoraThemeTokens.semantic
     val incomeCategories = remember(state.categories) {
@@ -1093,7 +1131,9 @@ fun AddIncomeScreen(
     var sourceName by rememberSaveable { mutableStateOf("") }
     var selectedCategoryId by rememberSaveable { mutableStateOf(incomeCategories.firstOrNull()?.id) }
     var receivingAccountId by rememberSaveable { mutableStateOf(state.activeLiquidAccounts.firstOrNull()?.account?.id) }
-    var occurredAtMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var notes by rememberSaveable { mutableStateOf("") }
     var allowPredatingOpening by rememberSaveable { mutableStateOf(false) }
     var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1160,6 +1200,15 @@ fun AddIncomeScreen(
             )
         }
 
+        WalletoraCard {
+            DateAndTimePickerRow(
+                label = "Income Date",
+                dateMillis = occurredAtMillis,
+                dateFormat = state.prefs.dateFormat,
+                onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
+            )
+        }
+
         WalletoraTextField(
             value = sourceName,
             onValueChange = { sourceName = it },
@@ -1191,12 +1240,6 @@ fun AddIncomeScreen(
             hideBalances = state.prefs.hideBalances,
         )
 
-        DateAndTimePickerRow(
-            dateMillis = occurredAtMillis,
-            dateFormat = state.prefs.dateFormat,
-            onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
-        )
-
         WalletoraTextField(
             value = notes,
             onValueChange = { notes = it },
@@ -1222,6 +1265,18 @@ fun AddIncomeScreen(
             WalletoraCard(containerColor = semantic.expenseContainer) {
                 Text(err, color = semantic.expense, style = MaterialTheme.typography.bodySmall)
                 if (err.contains("opening balance date", ignoreCase = true)) {
+                    receivingAccountId?.let { accId ->
+                        onFixOpeningBalanceDate?.let { fix ->
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { fix(accId) },
+                                shape = RoundedCornerShape(WalletoraRadius.input),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Adjust Account Opening Balance Date")
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1249,6 +1304,7 @@ fun TransferAndAtmScreen(
     state: WalletoraUiState,
     viewModel: WalletoraViewModel,
     onBack: () -> Unit,
+    onFixOpeningBalanceDate: ((String) -> Unit)? = null,
 ) {
     val currency = state.prefs.currency
     val hide = state.prefs.hideBalances
@@ -1315,7 +1371,9 @@ fun TransferAndAtmScreen(
 
     var amountInput by rememberSaveable { mutableStateOf("") }
     var feeInput by rememberSaveable { mutableStateOf("") }
-    var occurredAtMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var notes by rememberSaveable { mutableStateOf("") }
     var allowNegative by rememberSaveable { mutableStateOf(false) }
     var allowPredatingOpening by rememberSaveable { mutableStateOf(false) }
@@ -1565,11 +1623,14 @@ fun TransferAndAtmScreen(
             }
         }
 
-        DateAndTimePickerRow(
-            dateMillis = occurredAtMillis,
-            dateFormat = state.prefs.dateFormat,
-            onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
-        )
+        WalletoraCard {
+            DateAndTimePickerRow(
+                label = "Transaction Date",
+                dateMillis = occurredAtMillis,
+                dateFormat = state.prefs.dateFormat,
+                onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
+            )
+        }
 
         WalletoraTextField(
             value = notes,
@@ -1583,6 +1644,18 @@ fun TransferAndAtmScreen(
             WalletoraCard(containerColor = semantic.expenseContainer) {
                 Text(err, color = semantic.expense, style = MaterialTheme.typography.bodySmall)
                 if (err.contains("opening balance date", ignoreCase = true)) {
+                    fromId?.let { accId ->
+                        onFixOpeningBalanceDate?.let { fix ->
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { fix(accId) },
+                                shape = RoundedCornerShape(WalletoraRadius.input),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Adjust Account Opening Balance Date")
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1602,6 +1675,7 @@ fun AddRefundScreen(
     state: WalletoraUiState,
     viewModel: WalletoraViewModel,
     onBack: () -> Unit,
+    onFixOpeningBalanceDate: ((String) -> Unit)? = null,
 ) {
     val semantic = WalletoraThemeTokens.semantic
     val expenseCategories = remember(state.categories) {
@@ -1613,8 +1687,11 @@ fun AddRefundScreen(
     var merchant by rememberSaveable { mutableStateOf("") }
     var paymentMethodName by rememberSaveable { mutableStateOf(PaymentMethod.ONLINE_BANK_TRANSFER.name) }
     val paymentMethod = runCatching { PaymentMethod.valueOf(paymentMethodName) }.getOrDefault(PaymentMethod.ONLINE_BANK_TRANSFER)
-    var occurredAtMillis by rememberSaveable { mutableLongStateOf(System.currentTimeMillis()) }
+    var occurredAtMillis by rememberSaveable {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var notes by rememberSaveable { mutableStateOf("") }
+    var allowPredatingOpening by rememberSaveable { mutableStateOf(false) }
     var inlineError by rememberSaveable { mutableStateOf<String?>(null) }
     var formSaved by rememberSaveable { mutableStateOf(false) }
     val idempotencyKey = rememberSaveable { UUID.randomUUID().toString() }
@@ -1643,6 +1720,7 @@ fun AddRefundScreen(
                     paymentMethod = paymentMethod,
                     occurredAtMillis = occurredAtMillis,
                     notes = notes.ifBlank { null },
+                    allowPredatingOpening = allowPredatingOpening,
                     idempotencyKey = idempotencyKey,
                 ),
                 onSuccess = {
@@ -1692,11 +1770,14 @@ fun AddRefundScreen(
             capitalization = KeyboardCapitalization.Words,
             imeAction = ImeAction.Next,
         )
-        DateAndTimePickerRow(
-            dateMillis = occurredAtMillis,
-            dateFormat = state.prefs.dateFormat,
-            onDateTimeChanged = { occurredAtMillis = it },
-        )
+        WalletoraCard {
+            DateAndTimePickerRow(
+                label = "Refund Date",
+                dateMillis = occurredAtMillis,
+                dateFormat = state.prefs.dateFormat,
+                onDateTimeChanged = { occurredAtMillis = it; inlineError = null },
+            )
+        }
         WalletoraTextField(
             value = notes,
             onValueChange = { notes = it },
@@ -1707,6 +1788,28 @@ fun AddRefundScreen(
         inlineError?.let { err ->
             WalletoraCard(containerColor = semantic.expenseContainer) {
                 Text(err, color = semantic.expense, style = MaterialTheme.typography.bodySmall)
+                if (err.contains("opening balance date", ignoreCase = true)) {
+                    accountId?.let { accId ->
+                        onFixOpeningBalanceDate?.let { fix ->
+                            Spacer(Modifier.height(8.dp))
+                            OutlinedButton(
+                                onClick = { fix(accId) },
+                                shape = RoundedCornerShape(WalletoraRadius.input),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text("Adjust Account Opening Balance Date")
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Allow predating opening balance", style = MaterialTheme.typography.labelSmall)
+                        Switch(checked = allowPredatingOpening, onCheckedChange = { allowPredatingOpening = it; inlineError = null })
+                    }
+                }
             }
         }
     }

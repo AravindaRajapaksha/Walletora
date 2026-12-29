@@ -51,6 +51,7 @@ data class SnackbarFeedback(
 
 data class WalletoraUiState(
     val isReady: Boolean = false,
+    val prefsLoaded: Boolean = false,
     val isSaving: Boolean = false,
     val workspaceMode: WorkspaceMode = WorkspaceMode.PERSONAL,
     val prefs: UserPreferencesSnapshot = UserPreferencesSnapshot(),
@@ -256,6 +257,7 @@ class WalletoraViewModel(
 
         WalletoraUiState(
             isReady = lockState.isEvaluated,
+            prefsLoaded = true,
             isSaving = saving,
             workspaceMode = wsData.mode,
             prefs = prefs,
@@ -425,6 +427,7 @@ class WalletoraViewModel(
         themeMode: ThemeMode,
         initialCashBalanceMinor: Long,
         firstBankRequest: CreateAccountRequest?,
+        initialCashOpeningDateMillis: Long = System.currentTimeMillis(),
         onComplete: () -> Unit,
     ) {
         if (_isSaving.value) return
@@ -439,9 +442,13 @@ class WalletoraViewModel(
                     prefsStore.setCurrency(currency)
                     prefsStore.setThemeMode(themeMode)
                     if (initialCashBalanceMinor > 0L) {
-                        personal.ledgerEngine.recordOpeningBalance(
-                            accountId = SystemAccountIds.DEFAULT_CASH_WALLET,
-                            openingBalanceMinor = initialCashBalanceMinor,
+                        personal.ledgerEngine.updateAccountOpeningBalance(
+                            UpdateOpeningBalanceRequest(
+                                accountId = SystemAccountIds.DEFAULT_CASH_WALLET,
+                                newOpeningBalanceMinor = initialCashBalanceMinor,
+                                newOpeningBalanceDateMillis = initialCashOpeningDateMillis,
+                                confirmHistoricalImpact = true,
+                            )
                         )
                     }
                     if (firstBankRequest != null) {

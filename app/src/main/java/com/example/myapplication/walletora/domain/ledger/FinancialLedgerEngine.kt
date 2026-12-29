@@ -229,6 +229,7 @@ data class RecordRefundRequest(
     val occurredAtMillis: Long = System.currentTimeMillis(),
     val referenceNumber: String? = null,
     val notes: String? = null,
+    val allowPredatingOpening: Boolean = false,
     val idempotencyKey: String = UUID.randomUUID().toString(),
 )
 
@@ -349,6 +350,7 @@ data class EditTransactionRequest(
     val newReferenceNumber: String? = null,
     val newNotes: String? = null,
     val allowNegativeBalance: Boolean = false,
+    val allowPredatingOpening: Boolean = false,
 )
 
 /**
@@ -368,6 +370,9 @@ class FinancialLedgerEngine(
     suspend fun createAccountWithOpeningBalance(request: CreateAccountRequest): LedgerResult<String> {
         if (request.nickname.isBlank()) return LedgerResult.ValidationError("Account nickname is required")
         if (request.bankName.isBlank()) return LedgerResult.ValidationError("Bank or wallet name is required")
+        checkNotFutureCompletedDate(request.openingBalanceDateMillis, "Opening balance date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
         if (request.openingBalanceMinor < 0L && request.accountType == AccountType.CREDIT_CARD) {
             return LedgerResult.ValidationError("Existing credit card debt cannot be negative")
         }
@@ -474,6 +479,9 @@ class FinancialLedgerEngine(
             if (account.isSystem) return@withTransaction LedgerResult.ValidationError("System accounts cannot be modified")
             if (request.newOpeningBalanceMinor < 0L && account.accountType == AccountType.CREDIT_CARD) {
                 return@withTransaction LedgerResult.ValidationError("Credit card opening debt cannot be negative")
+            }
+            checkNotFutureCompletedDate(request.newOpeningBalanceDateMillis, "Opening balance date")?.let {
+                return@withTransaction LedgerResult.ValidationError(it)
             }
 
             val newOpeningStartOfDay = RecurrenceDateCalculator.localDateToStartOfDayMillis(
@@ -793,6 +801,9 @@ class FinancialLedgerEngine(
     suspend fun recordExpense(request: RecordExpenseRequest): LedgerResult<String> {
         if (request.amountMinor <= 0L) return LedgerResult.ValidationError("Expense amount must be greater than zero")
         if (request.feeMinor < 0L) return LedgerResult.ValidationError("Fee cannot be negative")
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Expense date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
@@ -867,6 +878,11 @@ class FinancialLedgerEngine(
     suspend fun recordExpenseBatch(request: RecordExpenseBatchRequest): LedgerResult<BatchExpenseResult> {
         if (request.items.isEmpty()) {
             return LedgerResult.ValidationError("Add at least one valid expense before saving.")
+        }
+        request.items.forEachIndexed { idx, item ->
+            checkNotFutureCompletedDate(item.occurredAtMillis, "Expense #${idx + 1} date")?.let {
+                return LedgerResult.ValidationError(it)
+            }
         }
 
         return database.withTransaction {
@@ -1050,6 +1066,9 @@ class FinancialLedgerEngine(
     suspend fun recordOnlineBankTransaction(request: RecordOnlineTransactionRequest): LedgerResult<String> {
         if (request.amountMinor <= 0L) return LedgerResult.ValidationError("Transfer amount must be greater than zero")
         if (request.feeMinor < 0L) return LedgerResult.ValidationError("Transaction fee cannot be negative")
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Transfer date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return when (request.mode) {
             OnlineTransferMode.INTERNAL_TRANSFER -> {
@@ -1236,6 +1255,9 @@ class FinancialLedgerEngine(
 
     suspend fun recordIncome(request: RecordIncomeRequest): LedgerResult<String> {
         if (request.amountMinor <= 0L) return LedgerResult.ValidationError("Income amount must be greater than zero")
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Income date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
@@ -1288,6 +1310,9 @@ class FinancialLedgerEngine(
         if (request.feeMinor < 0L) return LedgerResult.ValidationError("Fee cannot be negative")
         if (request.fromAccountId == request.toAccountId) {
             return LedgerResult.ValidationError("Source and destination accounts must be different")
+        }
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Transfer date")?.let {
+            return LedgerResult.ValidationError(it)
         }
 
         return database.withTransaction {
@@ -1359,6 +1384,9 @@ class FinancialLedgerEngine(
 
     suspend fun recordRefund(request: RecordRefundRequest): LedgerResult<String> {
         if (request.amountMinor <= 0L) return LedgerResult.ValidationError("Refund amount must be greater than zero")
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Refund date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
@@ -1368,6 +1396,9 @@ class FinancialLedgerEngine(
                 ?: return@withTransaction LedgerResult.ValidationError("Account not found")
             if (account.isSystem || account.isArchived) {
                 return@withTransaction LedgerResult.ValidationError("Refund requires an active user account")
+            }
+            checkPredatingOpeningBalance(account, request.occurredAtMillis, request.allowPredatingOpening)?.let { err ->
+                return@withTransaction LedgerResult.ValidationError(err)
             }
 
             val now = clockMillis()
@@ -1411,6 +1442,9 @@ class FinancialLedgerEngine(
         idempotencyKey: String = UUID.randomUUID().toString(),
     ): LedgerResult<String> {
         if (reason.isBlank()) return LedgerResult.ValidationError("Provide a reconciliation reason")
+        checkNotFutureCompletedDate(occurredAtMillis, "Adjustment date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(idempotencyKey)
@@ -1604,6 +1638,9 @@ class FinancialLedgerEngine(
         if (request.principalPaidMinor < 0L || request.interestMinor < 0L || request.feeMinor < 0L) {
             return LedgerResult.ValidationError("Amounts cannot be negative")
         }
+        checkNotFutureCompletedDate(request.paidAtMillis, "Repayment date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
@@ -1722,6 +1759,9 @@ class FinancialLedgerEngine(
     suspend fun recordCreditCardRepayment(request: RecordCreditCardRepaymentRequest): LedgerResult<String> {
         if (request.amountMinor <= 0L) return LedgerResult.ValidationError("Repayment amount must be greater than zero")
         if (request.feeMinor < 0L) return LedgerResult.ValidationError("Fee cannot be negative")
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Payment date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
@@ -1953,6 +1993,9 @@ class FinancialLedgerEngine(
         }
         if (request.principalAmountMinor < 0L || request.feeMinor < 0L) {
             return LedgerResult.ValidationError("Amounts cannot be negative")
+        }
+        checkNotFutureCompletedDate(request.paidAtMillis, "Payment date")?.let {
+            return LedgerResult.ValidationError(it)
         }
 
         return database.withTransaction {
@@ -2186,6 +2229,9 @@ class FinancialLedgerEngine(
 
     suspend fun confirmBillOccurrencePayment(request: ConfirmBillOccurrenceRequest): LedgerResult<String> {
         if (request.actualAmountMinor <= 0L) return LedgerResult.ValidationError("Payment amount must be greater than zero")
+        checkNotFutureCompletedDate(request.paidAtMillis, "Payment date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
@@ -2523,11 +2569,20 @@ class FinancialLedgerEngine(
     }
 
     /**
-     * Edits a standard transaction atomically by reversing the original and posting the corrected
-     * replacement linked via supersedesTransactionId, maintaining a full audit trail.
+     * Edits a posted transaction atomically:
+     * - For linked obligation, repayment, credit card repayment, opening balance, and balance
+     *   adjustment transactions: safely updates the authoritative effective date, merchant,
+     *   reference, and notes in-place AND syncs linked repayment/loan/installment dates without
+     *   altering scheduled due dates or deducting money twice.
+     * - For standard expenses, income, refunds, transfers, and recurring bill payments: reverses
+     *   the original and posts the corrected replacement linked via supersedesTransactionId,
+     *   preserving bill occurrence linkage and full audit history without duplicating deductions.
      */
     suspend fun editTransaction(request: EditTransactionRequest): LedgerResult<String> {
         if (request.newAmountMinor <= 0L) return LedgerResult.ValidationError("Amount must be greater than zero")
+        checkNotFutureCompletedDate(request.newOccurredAtMillis, "Transaction date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val original = ledgerDao.getHeaderById(request.originalTransactionId)
@@ -2535,27 +2590,119 @@ class FinancialLedgerEngine(
             if (original.status != TransactionStatus.POSTED) {
                 return@withTransaction LedgerResult.ValidationError("Only active posted transactions can be edited")
             }
-            if (original.transactionType in setOf(
-                    TransactionType.LOAN_REPAYMENT_PAID,
-                    TransactionType.LOAN_REPAYMENT_RECEIVED,
-                    TransactionType.INSTALLMENT_PAYMENT,
-                    TransactionType.INSTALLMENT_PURCHASE,
-                    TransactionType.EXISTING_DEBT_SETUP,
-                    TransactionType.EXISTING_INSTALLMENT_SETUP,
-                    TransactionType.REVERSAL,
-                )
-            ) {
-                return@withTransaction LedgerResult.ValidationError("Void this linked transaction and record a corrected entry from its module to keep obligation schedules consistent.")
+            if (original.transactionType == TransactionType.REVERSAL) {
+                return@withTransaction LedgerResult.ValidationError("Reversal entries cannot be edited")
             }
 
-            val voidResult = voidTransaction(original.id, reason = "Edited by user")
-            if (voidResult is LedgerResult.ValidationError) return@withTransaction voidResult
+            val linkedDateOnlyTypes = setOf(
+                TransactionType.LOAN_GIVEN,
+                TransactionType.LOAN_RECEIVED,
+                TransactionType.LOAN_REPAYMENT_PAID,
+                TransactionType.LOAN_REPAYMENT_RECEIVED,
+                TransactionType.INSTALLMENT_PURCHASE,
+                TransactionType.INSTALLMENT_PAYMENT,
+                TransactionType.CREDIT_CARD_REPAYMENT,
+                TransactionType.EXISTING_DEBT_SETUP,
+                TransactionType.EXISTING_INSTALLMENT_SETUP,
+                TransactionType.OPENING_BALANCE,
+                TransactionType.BALANCE_ADJUSTMENT,
+            )
 
             val now = clockMillis()
-            val newTxId = UUID.randomUUID().toString()
+            if (original.transactionType in linkedDateOnlyTypes) {
+                // Validate new date against opening balance dates of touched non-system accounts
+                if (original.transactionType != TransactionType.OPENING_BALANCE) {
+                    val postings = ledgerDao.getPostingsForTransaction(original.id)
+                    for (p in postings) {
+                        val acc = coreDao.getAccountById(p.accountId)
+                        if (acc != null && !acc.isSystem) {
+                            checkPredatingOpeningBalance(acc, request.newOccurredAtMillis, request.allowPredatingOpening)?.let { err ->
+                                return@withTransaction LedgerResult.ValidationError(err)
+                            }
+                        }
+                    }
+                }
+
+                val oldDate = RecurrenceDateCalculator.millisToLocalDate(original.occurredAtMillis)
+                val newDate = RecurrenceDateCalculator.millisToLocalDate(request.newOccurredAtMillis)
+                val effectiveMillis = if (original.transactionType == TransactionType.OPENING_BALANCE) {
+                    RecurrenceDateCalculator.localDateToStartOfDayMillis(newDate)
+                } else {
+                    request.newOccurredAtMillis
+                }
+
+                ledgerDao.upsertHeaders(
+                    listOf(
+                        original.copy(
+                            occurredAtMillis = effectiveMillis,
+                            merchantOrRecipient = request.newMerchantOrRecipient?.trim()?.ifBlank { null } ?: original.merchantOrRecipient,
+                            referenceNumber = request.newReferenceNumber?.trim()?.ifBlank { null },
+                            notes = request.newNotes?.trim()?.ifBlank { null },
+                            updatedAtMillis = now,
+                        )
+                    )
+                )
+
+                // Sync linked payment/origin date without ever modifying scheduled due dates
+                val loanRepayment = obligationDao.getLoanRepaymentByTransactionId(original.id)
+                if (loanRepayment != null) {
+                    obligationDao.upsertLoanRepayment(loanRepayment.copy(paidAtMillis = effectiveMillis))
+                }
+                if (original.relatedEntityType == "LOAN" && original.relatedEntityId != null) {
+                    val loan = obligationDao.getLoanById(original.relatedEntityId)
+                    if (loan != null && loan.initialTransactionId == original.id) {
+                        obligationDao.upsertLoan(loan.copy(loanDateMillis = effectiveMillis, updatedAtMillis = now))
+                    }
+                }
+                val instPayments = obligationDao.getInstallmentPaymentsByTransactionId(original.id)
+                instPayments.forEach { pay ->
+                    obligationDao.upsertInstallmentPayment(pay.copy(paidAtMillis = effectiveMillis))
+                }
+                if (original.relatedEntityType == "INSTALLMENT_PLAN" && original.relatedEntityId != null) {
+                    val plan = obligationDao.getInstallmentPlanById(original.relatedEntityId)
+                    if (plan != null && plan.initialTransactionId == original.id) {
+                        obligationDao.upsertInstallmentPlan(plan.copy(purchaseDateMillis = effectiveMillis, updatedAtMillis = now))
+                    }
+                }
+                if (original.transactionType == TransactionType.OPENING_BALANCE &&
+                    original.relatedEntityType == "ACCOUNT" &&
+                    original.relatedEntityId != null
+                ) {
+                    coreDao.getAccountById(original.relatedEntityId)?.let { acc ->
+                        coreDao.updateAccount(acc.copy(openingBalanceDateMillis = effectiveMillis, updatedAtMillis = now))
+                    }
+                }
+
+                logAudit(
+                    entityType = "TRANSACTION",
+                    entityId = original.id,
+                    action = "TRANSACTION_DATE_UPDATED",
+                    summary = "Updated effective date of ${original.transactionType.displayName} from $oldDate to $newDate",
+                    nowMillis = now,
+                )
+                return@withTransaction LedgerResult.Success(original.id)
+            }
+
             val srcAcc = coreDao.getAccountById(request.newSourceAccountId)
                 ?: return@withTransaction LedgerResult.ValidationError("Selected account not found")
             if (srcAcc.isArchived) return@withTransaction LedgerResult.ValidationError("Selected account is archived")
+
+            checkPredatingOpeningBalance(srcAcc, request.newOccurredAtMillis, request.allowPredatingOpening)?.let { err ->
+                return@withTransaction LedgerResult.ValidationError(err)
+            }
+            if (request.newDestinationAccountId != null) {
+                coreDao.getAccountById(request.newDestinationAccountId)?.let { dst ->
+                    checkPredatingOpeningBalance(dst, request.newOccurredAtMillis, request.allowPredatingOpening)?.let { err ->
+                        return@withTransaction LedgerResult.ValidationError(err)
+                    }
+                }
+            }
+
+            val linkedBillBeforeVoid = obligationDao.getBillOccurrenceByTransactionId(original.id)
+            val voidResult = voidTransaction(original.id, reason = "Edited by user")
+            if (voidResult is LedgerResult.ValidationError) return@withTransaction voidResult
+
+            val newTxId = UUID.randomUUID().toString()
 
             val postings = when (original.transactionType) {
                 TransactionType.EXPENSE, TransactionType.ONLINE_PAYMENT, TransactionType.RECURRING_BILL_PAYMENT -> {
@@ -2618,7 +2765,33 @@ class FinancialLedgerEngine(
                 postings = postings,
             )
 
-            logAudit("TRANSACTION", newTxId, "TRANSACTION_EDITED", "Edited transaction (replaced ${original.id}) to ${Money.format(request.newAmountMinor, original.currency)}", now)
+            // Restore recurring bill occurrence linkage onto the edited transaction cleanly
+            if (linkedBillBeforeVoid != null) {
+                val paidNow = request.newAmountMinor
+                val newStatus = if (paidNow >= linkedBillBeforeVoid.expectedAmountMinor) {
+                    BillOccurrenceStatus.PAID
+                } else {
+                    BillOccurrenceStatus.PARTIALLY_PAID
+                }
+                obligationDao.upsertBillOccurrence(
+                    linkedBillBeforeVoid.copy(
+                        actualPaidAmountMinor = paidNow,
+                        status = newStatus,
+                        linkedTransactionId = newTxId,
+                        updatedAtMillis = now,
+                    )
+                )
+            }
+
+            val oldDate = RecurrenceDateCalculator.millisToLocalDate(original.occurredAtMillis)
+            val newDate = RecurrenceDateCalculator.millisToLocalDate(request.newOccurredAtMillis)
+            logAudit(
+                "TRANSACTION",
+                newTxId,
+                "TRANSACTION_EDITED",
+                "Edited transaction (replaced ${original.id}) to ${Money.format(request.newAmountMinor, original.currency)} effective $newDate (was $oldDate)",
+                now,
+            )
             LedgerResult.Success(newTxId)
         }
     }
@@ -3010,6 +3183,19 @@ class FinancialLedgerEngine(
                 createdAtMillis = nowMillis,
             )
         )
+    }
+
+    private fun checkNotFutureCompletedDate(
+        occurredAtMillis: Long,
+        label: String = "Transaction date",
+    ): String? {
+        val today = RecurrenceDateCalculator.millisToLocalDate(clockMillis())
+        val picked = RecurrenceDateCalculator.millisToLocalDate(occurredAtMillis)
+        return if (picked.isAfter(today)) {
+            "$label ($picked) cannot be in the future for a completed transaction. Record upcoming obligations under Recurring Bills or Installments instead."
+        } else {
+            null
+        }
     }
 
     private suspend fun checkPredatingOpeningBalance(

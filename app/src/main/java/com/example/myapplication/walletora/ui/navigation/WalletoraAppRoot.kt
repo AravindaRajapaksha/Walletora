@@ -46,10 +46,10 @@ fun WalletoraAppRoot(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(WalletoraBrandColors.ElectricIndigo),
+                .background(MaterialTheme.colorScheme.background),
             contentAlignment = Alignment.Center,
         ) {
-            CircularProgressIndicator(color = WalletoraBrandColors.IndigoAccent)
+            CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
         }
         return
     }
@@ -344,6 +344,7 @@ private fun WalletoraAuthenticatedContent(
                     duplicateTxId = entry.arguments?.getString("duplicateTxId"),
                     initialMultipleMode = entry.arguments?.getBoolean("multiple") ?: false,
                     onBack = { navController.popBackStack() },
+                    onFixOpeningBalanceDate = { accId -> navController.navigate(WalletoraRoutes.editAccount(accId)) },
                 )
             }
 
@@ -367,6 +368,7 @@ private fun WalletoraAuthenticatedContent(
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
                     onOpenAddAccount = { type -> navController.navigate(WalletoraRoutes.addAccount(type.name)) },
+                    onFixOpeningBalanceDate = { accId -> navController.navigate(WalletoraRoutes.editAccount(accId)) },
                 )
             }
 
@@ -384,6 +386,7 @@ private fun WalletoraAuthenticatedContent(
                     state = state,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
+                    onFixOpeningBalanceDate = { accId -> navController.navigate(WalletoraRoutes.editAccount(accId)) },
                 )
             }
 
@@ -392,6 +395,7 @@ private fun WalletoraAuthenticatedContent(
                     state = state,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
+                    onFixOpeningBalanceDate = { accId -> navController.navigate(WalletoraRoutes.editAccount(accId)) },
                 )
             }
 
@@ -404,6 +408,7 @@ private fun WalletoraAuthenticatedContent(
                     state = state,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
+                    onFixOpeningBalanceDate = { accId -> navController.navigate(WalletoraRoutes.editAccount(accId)) },
                 )
             }
 
@@ -412,6 +417,7 @@ private fun WalletoraAuthenticatedContent(
                     state = state,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
+                    onFixOpeningBalanceDate = { accId -> navController.navigate(WalletoraRoutes.editAccount(accId)) },
                 )
             }
 
@@ -500,6 +506,7 @@ private fun WalletoraAuthenticatedContent(
                     state = state,
                     viewModel = viewModel,
                     onBack = { navController.popBackStack() },
+                    onOpenAppearance = { navController.navigate(WalletoraRoutes.APPEARANCE) },
                     onOpenReportsExport = { navigateTopLevel(WalletoraRoutes.REPORTS) },
                     onAfterFinancialReset = { resetNavigationToHome() },
                     onAfterFullReset = {
@@ -508,6 +515,14 @@ private fun WalletoraAuthenticatedContent(
                         }
                     },
                     onWorkspaceSwitched = { resetNavigationToHome() },
+                )
+            }
+
+            composable(WalletoraRoutes.APPEARANCE) {
+                AppearanceScreen(
+                    state = state,
+                    viewModel = viewModel,
+                    onBack = { navController.popBackStack() },
                 )
             }
                 }

@@ -134,7 +134,7 @@ fun MoreScreen(
                         onNavigate("categories")
                     }
                     HorizontalDivider(color = WalletoraThemeTokens.semantic.cardBorder)
-                    MoreMenuRow(Icons.Rounded.Settings, "Settings, Security & Data", "Fingerprint lock, backup, Practice Mode, reset, theme") {
+                    MoreMenuRow(Icons.Rounded.Settings, "Settings, Appearance & Data", "Light/Dark theme, fingerprint lock, backup, Practice Mode, reset") {
                         onNavigate("settings")
                     }
                 }
@@ -705,6 +705,7 @@ fun SettingsScreen(
     state: WalletoraUiState,
     viewModel: WalletoraViewModel,
     onBack: () -> Unit,
+    onOpenAppearance: () -> Unit = {},
     onOpenReportsExport: () -> Unit,
     onAfterFinancialReset: () -> Unit = onBack,
     onAfterFullReset: () -> Unit,
@@ -768,25 +769,61 @@ fun SettingsScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(WalletoraSpacing.md),
         ) {
-            // 1. Profile & Display
+            // 1. Appearance (Dedicated Light / Dark / System Default settings entry)
+            item {
+                WalletoraCard(onClick = onOpenAppearance) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(42.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = when (prefs.themeMode) {
+                                        ThemeMode.LIGHT -> Icons.Rounded.LightMode
+                                        ThemeMode.DARK -> Icons.Rounded.DarkMode
+                                        ThemeMode.SYSTEM -> Icons.Rounded.PhoneAndroid
+                                    },
+                                    contentDescription = "Appearance theme",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(22.dp),
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                                Text(
+                                    text = "${prefs.themeMode.displayName} • ${prefs.themeMode.description}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = "Open Appearance settings",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            // 2. Profile & Display Preferences
             item {
                 WalletoraCard {
                     Text("Profile & Display", style = MaterialTheme.typography.titleMedium)
                     Spacer(Modifier.height(10.dp))
                     SettingsClickRow("Display Name", prefs.displayName.ifBlank { "Not set" }) { showNameDialog = true }
-                    HorizontalDivider(color = semantic.cardBorder)
-                    Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Theme", style = MaterialTheme.typography.labelLarge)
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(ThemeMode.entries) { mode ->
-                                FilterChip(
-                                    selected = prefs.themeMode == mode,
-                                    onClick = { viewModel.updateThemeMode(mode) },
-                                    label = { Text(mode.displayName, maxLines = 1) },
-                                )
-                            }
-                        }
-                    }
                     HorizontalDivider(color = semantic.cardBorder)
                     Column(Modifier.padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text("Currency Display", style = MaterialTheme.typography.labelLarge)

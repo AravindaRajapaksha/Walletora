@@ -631,17 +631,23 @@ fun TransactionDetailScreen(
     }
 
     if (showEditDialog) {
+        var editSaved by rememberSaveable(tx.header.id, "edit_tx_saved_flag") { mutableStateOf(false) }
         EditTransactionDialog(
             tx = tx,
             state = state,
             sourceAccountId = sourceAccount?.id,
             destAccountId = destAccount?.id,
+            formSaved = editSaved,
             onDismiss = { showEditDialog = false },
             onSave = { req ->
-                viewModel.editTransaction(req) {
-                    showEditDialog = false
-                    onBack()
-                }
+                viewModel.editTransaction(
+                    request = req,
+                    onSuccess = {
+                        editSaved = true
+                        showEditDialog = false
+                        onBack()
+                    },
+                )
             },
         )
     }
@@ -673,10 +679,24 @@ private fun EditTransactionDialog(
     state: WalletoraUiState,
     sourceAccountId: String?,
     destAccountId: String?,
+    formSaved: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (EditTransactionRequest) -> Unit,
 ) {
     val h = tx.header
+    val isLinkedDateOnlyEdit = h.transactionType in setOf(
+        TransactionType.LOAN_GIVEN,
+        TransactionType.LOAN_RECEIVED,
+        TransactionType.LOAN_REPAYMENT_PAID,
+        TransactionType.LOAN_REPAYMENT_RECEIVED,
+        TransactionType.INSTALLMENT_PURCHASE,
+        TransactionType.INSTALLMENT_PAYMENT,
+        TransactionType.CREDIT_CARD_REPAYMENT,
+        TransactionType.EXISTING_DEBT_SETUP,
+        TransactionType.EXISTING_INSTALLMENT_SETUP,
+        TransactionType.OPENING_BALANCE,
+        TransactionType.BALANCE_ADJUSTMENT,
+    )
     val initialAmount = remember(h.id) { Money.formatInputValue(h.displayAmountMinor) }
     val initialMerchant = h.merchantOrRecipient ?: ""
     val initialNotes = h.notes ?: ""
@@ -689,6 +709,7 @@ private fun EditTransactionDialog(
     var reference by rememberSaveable(h.id) { mutableStateOf(initialReference) }
     var selectedCategoryId by rememberSaveable(h.id) { mutableStateOf(h.categoryId) }
     var selectedSourceId by rememberSaveable(h.id) { mutableStateOf(initialSourceId) }
+    var occurredAtMillis by rememberSaveable(h.id, "edit_tx_date") { mutableLongStateOf(h.occurredAtMillis) }
 
     val parsed = Money.parseToMinorUnits(amountInput)
     val hasUnsavedChanges = amountInput != initialAmount ||
@@ -696,27 +717,41 @@ private fun EditTransactionDialog(
         notes != initialNotes ||
         reference != initialReference ||
         selectedCategoryId != h.categoryId ||
-        selectedSourceId != initialSourceId
+        selectedSourceId != initialSourceId ||
+        occurredAtMillis != h.occurredAtMillis
+
+    val closeOnce = rememberOneShotClose(onDismiss)
 
     WalletoraFullScreenFormDialog(
-        title = "Edit Transaction",
-        subtitle = "Audited reversal + updated ledger entry",
+        title = if (isLinkedDateOnlyEdit) "Edit Transaction Date & Notes" else "Edit Transaction",
+        subtitle = if (isLinkedDateOnlyEdit) {
+            "Updates effective date safely without duplicating payments"
+        } else {
+            "Audited reversal + updated ledger entry"
+        },
         primaryActionLabel = "Save Changes",
-        primaryActionEnabled = !state.isSaving && parsed is Money.ParseResult.Success && selectedSourceId != null,
+        primaryActionEnabled = !state.isSaving &&
+            (isLinkedDateOnlyEdit || (parsed is Money.ParseResult.Success && selectedSourceId != null)),
         isSaving = state.isSaving,
         hasUnsavedChanges = hasUnsavedChanges,
-        onDismissConfirmed = onDismiss,
+        formSaved = formSaved,
+        onDismissConfirmed = closeOnce,
         onPrimaryAction = {
+            val effectiveAmount = if (isLinkedDateOnlyEdit) {
+                h.displayAmountMinor
+            } else {
+                (parsed as Money.ParseResult.Success).minorUnits
+            }
             onSave(
                 EditTransactionRequest(
                     originalTransactionId = h.id,
-                    newAmountMinor = (parsed as Money.ParseResult.Success).minorUnits,
+                    newAmountMinor = effectiveAmount,
                     newCategoryId = selectedCategoryId,
                     newPaymentMethod = h.paymentMethod,
-                    newSourceAccountId = selectedSourceId!!,
+                    newSourceAccountId = selectedSourceId ?: sourceAccountId.orEmpty(),
                     newDestinationAccountId = destAccountId,
                     newMerchantOrRecipient = merchant.ifBlank { null },
-                    newOccurredAtMillis = h.occurredAtMillis,
+                    newOccurredAtMillis = occurredAtMillis,
                     newReferenceNumber = reference.ifBlank { null },
                     newNotes = notes.ifBlank { null },
                     allowNegativeBalance = true,
@@ -724,41 +759,59 @@ private fun EditTransactionDialog(
             )
         },
     ) {
-        Text(
-            "Editing creates an audited reversal of the original entry and posts the updated amount cleanly without altering past history.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-        )
-        AmountInputField(
-            value = amountInput,
-            onValueChange = { amountInput = it },
-            currency = h.currency,
-            errorMessage = (parsed as? Money.ParseResult.Error)?.message,
-            imeAction = ImeAction.Next,
-        )
-        AccountPickerDropdown(
-            label = "Account",
-            accounts = state.activeAccounts,
-            selectedAccountId = selectedSourceId,
-            onSelect = { selectedSourceId = it.account.id },
-            currency = h.currency,
-            hideBalances = state.prefs.hideBalances,
-        )
-        val matchingCategories = remember(state.categories, h.transactionType) {
-            when (h.transactionType) {
-                TransactionType.INCOME -> state.categories.filter { !it.isArchived && it.categoryType == CategoryType.INCOME }
-                else -> state.categories.filter { !it.isArchived && it.categoryType == CategoryType.EXPENSE }
-            }
+        WalletoraCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+            Text(
+                text = if (isLinkedDateOnlyEdit) {
+                    "This ${h.transactionType.displayName} is linked to an account or obligation schedule. You can safely update its effective date, reference, and notes here without changing scheduled due dates or deducting money twice."
+                } else {
+                    "Editing updates the effective date, amount, account, or details through Walletora's audited ledger without duplicating transactions or deducting money twice."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
-        if (matchingCategories.isNotEmpty() && selectedCategoryId != null) {
-            Text("Category", style = MaterialTheme.typography.labelLarge)
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(matchingCategories, key = { it.id }) { cat ->
-                    FilterChip(
-                        selected = selectedCategoryId == cat.id,
-                        onClick = { selectedCategoryId = cat.id },
-                        label = { Text(cat.name) },
-                    )
+
+        WalletoraCard {
+            DateAndTimePickerRow(
+                label = "Transaction Date",
+                dateMillis = occurredAtMillis,
+                dateFormat = state.prefs.dateFormat,
+                onDateTimeChanged = { occurredAtMillis = it },
+            )
+        }
+
+        if (!isLinkedDateOnlyEdit) {
+            AmountInputField(
+                value = amountInput,
+                onValueChange = { amountInput = it },
+                currency = h.currency,
+                errorMessage = (parsed as? Money.ParseResult.Error)?.message,
+                imeAction = ImeAction.Next,
+            )
+            AccountPickerDropdown(
+                label = "Account",
+                accounts = state.activeAccounts,
+                selectedAccountId = selectedSourceId,
+                onSelect = { selectedSourceId = it.account.id },
+                currency = h.currency,
+                hideBalances = state.prefs.hideBalances,
+            )
+            val matchingCategories = remember(state.categories, h.transactionType) {
+                when (h.transactionType) {
+                    TransactionType.INCOME -> state.categories.filter { !it.isArchived && it.categoryType == CategoryType.INCOME }
+                    else -> state.categories.filter { !it.isArchived && it.categoryType == CategoryType.EXPENSE }
+                }
+            }
+            if (matchingCategories.isNotEmpty() && selectedCategoryId != null) {
+                Text("Category", style = MaterialTheme.typography.labelLarge)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(matchingCategories, key = { it.id }) { cat ->
+                        FilterChip(
+                            selected = selectedCategoryId == cat.id,
+                            onClick = { selectedCategoryId = cat.id },
+                            label = { Text(cat.name) },
+                        )
+                    }
                 }
             }
         }

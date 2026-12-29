@@ -17,7 +17,19 @@ Last Updated: 2026-12-29
 | Phase 10 | Conditional Fingerprint-Only Authentication Update | **COMPLETED** | 30/30 tests PASSED, 0 lint errors, live verified on Samsung SM-G990B2 (API 36) |
 | Phase 11 | Electric Indigo Brand & Professional UI/UX Update | **COMPLETED** | 34/34 tests PASSED, 0 lint errors, 32 Light/Dark screenshots verified, live verified on Samsung SM-G990B2 (API 36) |
 | Phase 12 | Critical Save-Close Fix & Daily Finance Workflow Update | **COMPLETED** | 47/47 tests PASSED (Tests A-J, Room v1->v2 migration, 7 post-save auto-close NavHost flows), 0 lint errors, live verified in-place on Samsung SM-G990B2 (API 36) |
-| Phase 13 | **Secure Account Management, Balance Correction, Data Reset & Practice Mode Update** | **COMPLETED** | 61/61 tests PASSED (Required Test Cases A–L + UI/security edge cases), 0 lint errors, live in-place verified on Samsung SM-G990B2 (API 36) |
+| Phase 13 | Secure Account Management, Balance Correction, Data Reset & Practice Mode Update | **COMPLETED** | 61/61 tests PASSED (Required Test Cases A–L + UI/security edge cases), 0 lint errors, live in-place verified on Samsung SM-G990B2 (API 36) |
+| Phase 14 | **Complete Date Selection, Historical Transactions & Light/Dark/System Theme Settings Fix** | **COMPLETED** | 68/68 tests PASSED (Sections 19–21 historical financial scenario, tx date editing, timezone safety, Appearance persistence), 0 lint errors, live in-place verified on Samsung SM-G990B2 (API 36) |
+
+## Phase 14 — Complete Date Selection, Historical Transactions & Light/Dark/System Theme Settings Fix
+- **Complete Report:** See `docs/DATE_SELECTION_AND_THEME_FIX.md`.
+- **Reusable Electric Indigo Date Picker (`WalletoraDatePicker.kt`, `WalletoraComponents.kt`, `ReportExporters.kt`):**
+  - Built `WalletoraDateHelper` (timezone-invariant `12:00:00.500` date-only sentinel so shifting time zones never flips calendar dates or invents wall-clock times), `WalletoraDateSelector` (labeled field, `Today` / `Yesterday` / `Choose Date` quick chips, calendar `DatePickerDialog` with month/year navigation, `allowFutureDates = false` guard for completed transactions, optional non-invented time picker), and `WalletoraCompactDateChip`.
+- **Global Historical Date Coverage & Existing Transaction Date Editing (`AccountsScreens.kt`, `AccountManagementDialogs.kt`, `TransactionEntryScreens.kt`, `MultipleExpensesSection.kt`, `PaymentsAndTransfersScreens.kt`, `ObligationsScreens.kt`, `TransactionHistoryScreens.kt`, `OnboardingAndLockScreens.kt`, `FinancialLedgerEngine.kt`):**
+  - Connected prominent Opening Balance Date pickers across Add Account, Edit Account, Edit Opening Balance, and Onboarding with exact helper copy.
+  - Added prominent Transaction Date pickers across every financial entry form — including previously missing Loan Date (`AddLoanDialog`), KOKO Purchase Date (`CreateInstallmentPlanFullScreenDialog`), visible per-row date chips (`MultipleExpensesSection`), and Edit Existing Transaction Date (`EditTransactionDialog`).
+  - Upgraded `FinancialLedgerEngine` to reject future completed dates across all completed operations, support editing effective dates of both ordinary and linked loan/installment/bill/credit-card/opening/adjustment transactions without duplicate deductions or modifying scheduled due dates, and wire `"Adjust Account Opening Balance Date"` recovery actions straight to `EditAccountScreen`.
+- **Dedicated Appearance Settings & Zero Startup Theme Flash (`AppearanceScreen.kt`, `MoreAndSettingsScreens.kt`, `WalletoraRoutes.kt`, `WalletoraAppRoot.kt`, `WalletoraTheme.kt`, `WalletoraFormScaffold.kt`, `WalletoraViewModel.kt`, `MainActivity.kt`):**
+  - Added `More -> Settings & Security -> Appearance` with 3 visual Electric Indigo preview cards (`Light Mode`, `Dark Mode`, `System Default • Match Device Theme`), instant apply, DataStore persistence, splash gating via `prefsLoaded` to eliminate startup theme flash, and reactive `enableEdgeToEdge` + dialog window system-bar contrast syncing.
 
 ## Phase 13 — Secure Account Management, Balance Correction, Data Reset & Practice Mode Update
 - **Complete Report:** See `docs/DATA_MANAGEMENT_AND_PRACTICE_MODE_UPDATE.md`.
@@ -102,7 +114,7 @@ Last Updated: 2026-12-29
 - Package / Application ID: `com.example.myapplication` (preserved; never uninstalled; SQLCipher DB & user data preserved)
 - AGP `9.5.3`, Gradle `9.6.0`, Kotlin `2.2.10` (built into AGP), KSP `2.3.16`, `minSdk = 29`, `compileSdk = 37`, `targetSdk = 37`, `androidx.biometric:biometric:1.4.0`
 - Room Schema Exports: `app/schemas/com.example.myapplication.walletora.data.local.WalletoraDatabase/1.json` & `2.json` (non-destructive `MIGRATION_1_2` verified live on device)
-- Updated Debug APK Output: `D:\A +\Shehan\Coding\Shehan_Tools\Walletora\app\build\outputs\apk\debug\app-debug.apk` (88,489,216 bytes / 84.39 MB, built 2026-12-29 18:05:26)
+- Updated Debug APK Output: `D:\A +\Shehan\Coding\Shehan_Tools\Walletora\app\build\outputs\apk\debug\app-debug.apk` (88,451,700 bytes / 84.35 MB, built 2026-12-29 19:30:33)
 - Verified Connected Device: Samsung SM-G990B2 (`RZCW91WH9BX`), Android 16 (API 36)
 
 ## Platform & Recovery Limitations (Documented Honestly)

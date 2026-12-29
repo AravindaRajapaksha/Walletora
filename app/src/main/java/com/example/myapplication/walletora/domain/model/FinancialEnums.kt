@@ -186,10 +186,10 @@ enum class WorkspaceMode(val displayName: String) {
 }
 
 @Serializable
-enum class ThemeMode(val displayName: String) {
-    SYSTEM("Follow System"),
-    LIGHT("Light"),
-    DARK("Dark"),
+enum class ThemeMode(val displayName: String, val description: String) {
+    LIGHT("Light Mode", "Always use Electric Indigo light appearance"),
+    DARK("Dark Mode", "Always use Electric Indigo dark appearance"),
+    SYSTEM("System Default", "Match Device Theme"),
 }
 
 @Serializable

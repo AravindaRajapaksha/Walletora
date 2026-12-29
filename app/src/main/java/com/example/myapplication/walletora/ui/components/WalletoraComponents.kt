@@ -49,7 +49,6 @@ import com.example.myapplication.walletora.domain.model.*
 import com.example.myapplication.walletora.ui.theme.*
 import java.time.Instant
 import java.time.LocalDate
-import java.time.LocalTime
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
@@ -104,13 +103,14 @@ fun formatDateMillis(
     includeTime: Boolean = false,
 ): String {
     val zdt = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
-    val pattern = if (includeTime) "${formatOption.pattern}, HH:mm" else formatOption.pattern
-    return zdt.format(DateTimeFormatter.ofPattern(pattern))
+    val hasExplicitTime = WalletoraDateHelper.extractExplicitTimeOrNull(millis) != null
+    val pattern = if (includeTime && hasExplicitTime) "${formatOption.pattern}, HH:mm" else formatOption.pattern
+    return zdt.format(DateTimeFormatter.ofPattern(pattern, java.util.Locale.ENGLISH))
 }
 
 fun formatTimeMillis(millis: Long): String {
-    val zdt = Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault())
-    return zdt.format(DateTimeFormatter.ofPattern("HH:mm"))
+    val explicit = WalletoraDateHelper.extractExplicitTimeOrNull(millis) ?: return "—"
+    return explicit.format(DateTimeFormatter.ofPattern("HH:mm", java.util.Locale.ENGLISH))
 }
 
 @Composable
@@ -621,94 +621,32 @@ fun DateAndTimePickerRow(
     dateFormat: DateFormatOption,
     onDateTimeChanged: (Long) -> Unit,
     modifier: Modifier = Modifier,
+    label: String = "Transaction Date",
+    supportingText: String? = null,
+    allowFutureDates: Boolean = false,
+    showQuickChips: Boolean = true,
+    showOptionalTime: Boolean = true,
 ) {
-    var showDatePicker by remember { mutableStateOf(false) }
-    var showTimePicker by remember { mutableStateOf(false) }
-    val zdt = remember(dateMillis) { Instant.ofEpochMilli(dateMillis).atZone(ZoneId.systemDefault()) }
+    val selectedDate = remember(dateMillis) { WalletoraDateHelper.toLocalDate(dateMillis) }
+    val explicitTime = remember(dateMillis) { WalletoraDateHelper.extractExplicitTimeOrNull(dateMillis) }
 
-    Row(
-        modifier = modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(WalletoraSpacing.sm),
-    ) {
-        OutlinedButton(
-            onClick = { showDatePicker = true },
-            shape = RoundedCornerShape(WalletoraRadius.input),
-            modifier = Modifier.weight(1f),
-        ) {
-            Icon(Icons.Rounded.CalendarToday, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(formatDateMillis(dateMillis, dateFormat), maxLines = 1)
-        }
-        OutlinedButton(
-            onClick = { showTimePicker = true },
-            shape = RoundedCornerShape(WalletoraRadius.input),
-            modifier = Modifier.weight(0.7f),
-        ) {
-            Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(formatTimeMillis(dateMillis), maxLines = 1)
-        }
-    }
-
-    if (showDatePicker) {
-        val utcInitialMillis = zdt.toLocalDate().atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
-        @OptIn(ExperimentalMaterial3Api::class)
-        val dateState = rememberDatePickerState(initialSelectedDateMillis = utcInitialMillis)
-        @OptIn(ExperimentalMaterial3Api::class)
-        DatePickerDialog(
-            onDismissRequest = { showDatePicker = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        dateState.selectedDateMillis?.let { pickedUtc ->
-                            val pickedDate = Instant.ofEpochMilli(pickedUtc).atZone(ZoneId.of("UTC")).toLocalDate()
-                            val combined = pickedDate.atTime(zdt.toLocalTime()).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-                            onDateTimeChanged(combined)
-                        }
-                        showDatePicker = false
-                    }
-                ) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDatePicker = false }) { Text("Cancel") }
-            },
-        ) {
-            DatePicker(state = dateState)
-        }
-    }
-
-    if (showTimePicker) {
-        @OptIn(ExperimentalMaterial3Api::class)
-        val timeState = rememberTimePickerState(
-            initialHour = zdt.hour,
-            initialMinute = zdt.minute,
-            is24Hour = true,
-        )
-        AlertDialog(
-            onDismissRequest = { showTimePicker = false },
-            title = { Text("Select time") },
-            text = {
-                @OptIn(ExperimentalMaterial3Api::class)
-                TimePicker(state = timeState)
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val combined = zdt.toLocalDate()
-                            .atTime(LocalTime.of(timeState.hour, timeState.minute))
-                            .atZone(ZoneId.systemDefault())
-                            .toInstant()
-                            .toEpochMilli()
-                        onDateTimeChanged(combined)
-                        showTimePicker = false
-                    }
-                ) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showTimePicker = false }) { Text("Cancel") }
-            },
-        )
-    }
+    WalletoraDateSelector(
+        label = label,
+        selectedDate = selectedDate,
+        dateFormat = dateFormat,
+        onDateSelected = { newDate ->
+            onDateTimeChanged(WalletoraDateHelper.combineDateAndOptionalTime(newDate, explicitTime))
+        },
+        modifier = modifier,
+        supportingText = supportingText,
+        allowFutureDates = allowFutureDates,
+        showQuickChips = showQuickChips,
+        showOptionalTime = showOptionalTime,
+        selectedTime = explicitTime,
+        onTimeSelected = { newTime ->
+            onDateTimeChanged(WalletoraDateHelper.combineDateAndOptionalTime(selectedDate, newTime))
+        },
+    )
 }
 
 @Composable
@@ -717,44 +655,22 @@ fun LocalDatePickerButton(
     selectedDate: LocalDate,
     onDateSelected: (LocalDate) -> Unit,
     modifier: Modifier = Modifier,
+    dateFormat: DateFormatOption = DateFormatOption.DD_MMM_YYYY,
+    supportingText: String? = null,
+    allowFutureDates: Boolean = true,
+    showQuickChips: Boolean = false,
 ) {
-    var open by remember { mutableStateOf(false) }
-    val display = selectedDate.format(DateTimeFormatter.ofPattern("dd MMM yyyy"))
-
-    OutlinedButton(
-        onClick = { open = true },
-        shape = RoundedCornerShape(WalletoraRadius.input),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Icon(Icons.Rounded.Event, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("$label: $display")
-    }
-
-    if (open) {
-        val utcMillis = selectedDate.atStartOfDay(ZoneId.of("UTC")).toInstant().toEpochMilli()
-        @OptIn(ExperimentalMaterial3Api::class)
-        val state = rememberDatePickerState(initialSelectedDateMillis = utcMillis)
-        @OptIn(ExperimentalMaterial3Api::class)
-        DatePickerDialog(
-            onDismissRequest = { open = false },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        state.selectedDateMillis?.let { picked ->
-                            onDateSelected(Instant.ofEpochMilli(picked).atZone(ZoneId.of("UTC")).toLocalDate())
-                        }
-                        open = false
-                    }
-                ) { Text("OK") }
-            },
-            dismissButton = {
-                TextButton(onClick = { open = false }) { Text("Cancel") }
-            },
-        ) {
-            DatePicker(state = state)
-        }
-    }
+    WalletoraDateSelector(
+        label = label,
+        selectedDate = selectedDate,
+        dateFormat = dateFormat,
+        onDateSelected = onDateSelected,
+        modifier = modifier,
+        supportingText = supportingText,
+        allowFutureDates = allowFutureDates,
+        showQuickChips = showQuickChips,
+        showOptionalTime = false,
+    )
 }
 
 tailrec fun Context.findFragmentActivity(): FragmentActivity? = when (this) {

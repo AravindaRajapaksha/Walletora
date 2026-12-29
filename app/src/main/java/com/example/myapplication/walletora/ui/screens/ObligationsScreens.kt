@@ -251,6 +251,7 @@ private fun AddLoanDialog(
     onDismiss: () -> Unit,
     onSubmit: (CreateLoanRequest) -> Unit,
 ) {
+    val todayEpochDay = remember { LocalDate.now().toEpochDay() }
     val defaultDueEpochDay = remember { LocalDate.now().plusDays(30).toEpochDay() }
     var directionName by rememberSaveable { mutableStateOf(initialDirection.name) }
     var counterparty by rememberSaveable { mutableStateOf("") }
@@ -258,6 +259,7 @@ private fun AddLoanDialog(
     var principalInput by rememberSaveable { mutableStateOf("") }
     var isExistingPreInstall by rememberSaveable { mutableStateOf(false) }
     var accountId by rememberSaveable { mutableStateOf(state.activeLiquidAccounts.firstOrNull()?.account?.id) }
+    var loanDateEpochDay by rememberSaveable { mutableLongStateOf(todayEpochDay) }
     var hasDueDate by rememberSaveable { mutableStateOf(true) }
     var dueDateEpochDay by rememberSaveable { mutableLongStateOf(defaultDueEpochDay) }
     var notes by rememberSaveable { mutableStateOf("") }
@@ -265,12 +267,14 @@ private fun AddLoanDialog(
     val idempotencyKey = rememberSaveable { UUID.randomUUID().toString() }
 
     val direction = runCatching { LoanDirection.valueOf(directionName) }.getOrDefault(initialDirection)
+    val loanDate = LocalDate.ofEpochDay(loanDateEpochDay)
     val dueDate = LocalDate.ofEpochDay(dueDateEpochDay)
     val parsed = Money.parseToMinorUnits(principalInput)
     val hasUnsavedChanges = counterparty.isNotBlank() ||
         principalInput.isNotBlank() ||
         notes.isNotBlank() ||
         loanType != "Personal" ||
+        loanDateEpochDay != todayEpochDay ||
         isExistingPreInstall
 
     WalletoraFullScreenFormDialog(
@@ -290,6 +294,7 @@ private fun AddLoanDialog(
                     principalMinor = (parsed as Money.ParseResult.Success).minorUnits,
                     isExistingPreInstall = isExistingPreInstall,
                     accountId = if (isExistingPreInstall) null else accountId,
+                    loanDateMillis = WalletoraDateHelper.combineDateAndOptionalTime(loanDate, null),
                     dueDateMillis = if (hasDueDate) RecurrenceDateCalculator.localDateToStartOfDayMillis(dueDate) else null,
                     preferredAccountId = accountId,
                     notes = notes.ifBlank { null },
@@ -345,6 +350,14 @@ private fun AddLoanDialog(
                 hideBalances = state.prefs.hideBalances,
             )
         }
+        LocalDatePickerButton(
+            label = if (direction == LoanDirection.OWED_TO_ME) "Loan Given Date" else "Loan Received Date",
+            selectedDate = loanDate,
+            dateFormat = state.prefs.dateFormat,
+            allowFutureDates = false,
+            showQuickChips = true,
+            onDateSelected = { loanDateEpochDay = it.toEpochDay() },
+        )
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -357,6 +370,8 @@ private fun AddLoanDialog(
             LocalDatePickerButton(
                 label = "Due Date",
                 selectedDate = dueDate,
+                dateFormat = state.prefs.dateFormat,
+                allowFutureDates = true,
                 onDateSelected = { dueDateEpochDay = it.toEpochDay() },
             )
         }
@@ -390,7 +405,9 @@ private fun LoanRepaymentDialog(
     var accountId by rememberSaveable(loanItem.loan.id) {
         mutableStateOf(loanItem.loan.preferredAccountId ?: state.activeLiquidAccounts.firstOrNull()?.account?.id)
     }
-    var paidAtMillis by rememberSaveable(loanItem.loan.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    var paidAtMillis by rememberSaveable(loanItem.loan.id) {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var notes by rememberSaveable(loanItem.loan.id) { mutableStateOf("") }
     val idempotencyKey = rememberSaveable(loanItem.loan.id) { UUID.randomUUID().toString() }
 
@@ -461,6 +478,7 @@ private fun LoanRepaymentDialog(
             hideBalances = state.prefs.hideBalances,
         )
         DateAndTimePickerRow(
+            label = "Repayment Date",
             dateMillis = paidAtMillis,
             dateFormat = state.prefs.dateFormat,
             onDateTimeChanged = { paidAtMillis = it },
@@ -777,10 +795,13 @@ private fun AddInstallmentPlanDialog(
     var notes by rememberSaveable { mutableStateOf("") }
     var attachedUriStrings by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     var errorMsg by rememberSaveable { mutableStateOf<String?>(null) }
+    val todayEpochDay = remember { LocalDate.now().toEpochDay() }
+    var purchaseEpochDay by rememberSaveable { mutableLongStateOf(todayEpochDay) }
     val idempotencyKey = rememberSaveable { UUID.randomUUID().toString() }
 
     val selectedPreset = WalletoraPresets.installmentProviders.find { it.name == selectedPresetName }
         ?: WalletoraPresets.installmentProviders.first()
+    val purchaseDate = LocalDate.ofEpochDay(purchaseEpochDay)
     val firstDueDate = LocalDate.ofEpochDay(firstDueEpochDay)
     val reminderDays = remember(reminderDaysCsv) {
         reminderDaysCsv.split(",").mapNotNull { it.trim().toIntOrNull() }.toSet()
@@ -797,6 +818,7 @@ private fun AddInstallmentPlanDialog(
         totalInput.isNotBlank() ||
         downPaymentInput.isNotBlank() ||
         notes.isNotBlank() ||
+        purchaseEpochDay != todayEpochDay ||
         attachedUriStrings.isNotEmpty() ||
         isExisting
 
@@ -835,6 +857,7 @@ private fun AddInstallmentPlanDialog(
                     downPaymentMinor = dp,
                     downPaymentAccountId = if (dp > 0L) downPaymentAccId else null,
                     isExistingPreInstall = isExisting,
+                    purchaseDateMillis = WalletoraDateHelper.combineDateAndOptionalTime(purchaseDate, null),
                     installmentCount = cnt,
                     firstDueDate = firstDueDate,
                     intervalDays = interval,
@@ -937,8 +960,18 @@ private fun AddInstallmentPlanDialog(
             )
         }
         LocalDatePickerButton(
+            label = "Purchase Date",
+            selectedDate = purchaseDate,
+            dateFormat = state.prefs.dateFormat,
+            allowFutureDates = false,
+            showQuickChips = true,
+            onDateSelected = { purchaseEpochDay = it.toEpochDay() },
+        )
+        LocalDatePickerButton(
             label = "First Due Date",
             selectedDate = firstDueDate,
+            dateFormat = state.prefs.dateFormat,
+            allowFutureDates = true,
             onDateSelected = { firstDueEpochDay = it.toEpochDay() },
         )
 
@@ -1220,7 +1253,9 @@ internal fun PayInstallmentDialog(
     var accId by rememberSaveable(planItem.plan.id, targetSchedule?.id) {
         mutableStateOf(planItem.plan.preferredAccountId ?: state.activeLiquidAccounts.firstOrNull()?.account?.id)
     }
-    var paidAtMillis by rememberSaveable(planItem.plan.id, targetSchedule?.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    var paidAtMillis by rememberSaveable(planItem.plan.id, targetSchedule?.id) {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var reference by rememberSaveable(planItem.plan.id, targetSchedule?.id) { mutableStateOf("") }
     var notes by rememberSaveable(planItem.plan.id, targetSchedule?.id) { mutableStateOf("") }
     var attachedUriStrings by rememberSaveable(planItem.plan.id, targetSchedule?.id) { mutableStateOf(emptyList<String>()) }
@@ -1326,6 +1361,7 @@ internal fun PayInstallmentDialog(
             hideBalances = state.prefs.hideBalances,
         )
         DateAndTimePickerRow(
+            label = "Payment Date",
             dateMillis = paidAtMillis,
             dateFormat = state.prefs.dateFormat,
             onDateTimeChanged = { paidAtMillis = it },
@@ -1710,7 +1746,9 @@ private fun ConfirmBillOccurrenceDialog(
     var accId by rememberSaveable(occurrence.id) {
         mutableStateOf(billItem.bill.preferredAccountId ?: state.activeLiquidAccounts.firstOrNull()?.account?.id)
     }
-    var paidAtMillis by rememberSaveable(occurrence.id) { mutableLongStateOf(System.currentTimeMillis()) }
+    var paidAtMillis by rememberSaveable(occurrence.id) {
+        mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
+    }
     var markFull by rememberSaveable(occurrence.id) { mutableStateOf(true) }
     var notes by rememberSaveable(occurrence.id) { mutableStateOf("") }
     val idempotencyKey = rememberSaveable(occurrence.id) { UUID.randomUUID().toString() }
@@ -1757,6 +1795,7 @@ private fun ConfirmBillOccurrenceDialog(
             hideBalances = state.prefs.hideBalances,
         )
         DateAndTimePickerRow(
+            label = "Payment Date",
             dateMillis = paidAtMillis,
             dateFormat = state.prefs.dateFormat,
             onDateTimeChanged = { paidAtMillis = it },

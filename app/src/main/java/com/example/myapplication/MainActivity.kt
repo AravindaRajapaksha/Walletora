@@ -1,17 +1,21 @@
 package com.example.myapplication
 
+import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.myapplication.walletora.WalletoraApplication
+import com.example.myapplication.walletora.domain.model.ThemeMode
 import com.example.myapplication.walletora.ui.WalletoraViewModel
 import com.example.myapplication.walletora.ui.navigation.WalletoraAppRoot
 import com.example.myapplication.walletora.ui.theme.WalletoraTheme
@@ -27,6 +31,7 @@ class MainActivity : FragmentActivity() {
         val splashScreen = installSplashScreen()
         super.onCreate(savedInstanceState)
 
+        // Hold splash screen until BOTH fingerprint lock state AND persisted DataStore theme preference are loaded
         splashScreen.setKeepOnScreenCondition { !viewModel.uiState.value.isReady }
 
         enableEdgeToEdge()
@@ -34,6 +39,22 @@ class MainActivity : FragmentActivity() {
 
         setContent {
             val state by viewModel.uiState.collectAsStateWithLifecycle()
+            val systemDark = isSystemInDarkTheme()
+            val effectiveDark = when (state.prefs.themeMode) {
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+                ThemeMode.SYSTEM -> systemDark
+            }
+
+            LaunchedEffect(effectiveDark) {
+                val barStyle = if (effectiveDark) {
+                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                } else {
+                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                }
+                enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+                window.isNavigationBarContrastEnforced = false
+            }
 
             LaunchedEffect(
                 state.prefs.screenshotProtectionEnabled,

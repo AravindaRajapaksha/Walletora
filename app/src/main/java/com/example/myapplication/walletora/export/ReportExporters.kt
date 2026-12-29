@@ -71,9 +71,11 @@ object ReportRowMapper {
             }
             val signedMinor = h.displayAmountMinor * signMultiplier
 
+            val explicitTime = com.example.myapplication.walletora.ui.components.WalletoraDateHelper
+                .extractExplicitTimeOrNull(h.occurredAtMillis, zoneId)
             ExportRow(
                 date = zdt.format(dateFormatter),
-                time = zdt.format(timeFormatter),
+                time = explicitTime?.format(timeFormatter) ?: "",
                 description = desc,
                 category = categoryName,
                 paymentMethod = h.paymentMethod.displayName,
