@@ -16,6 +16,7 @@ import com.example.myapplication.walletora.data.local.entity.RecurringBillEntity
 import com.example.myapplication.walletora.data.local.entity.SavingsAllocationEntity
 import com.example.myapplication.walletora.data.local.entity.SavingsGoalEntity
 import com.example.myapplication.walletora.data.local.entity.TransactionHeaderEntity
+import com.example.myapplication.walletora.data.local.entity.savingsMode
 import com.example.myapplication.walletora.domain.calculator.InstallmentScheduleCalculator
 import com.example.myapplication.walletora.domain.calculator.PlannedInstallmentSlot
 import com.example.myapplication.walletora.domain.calculator.RecurrenceDateCalculator
@@ -31,6 +32,7 @@ import com.example.myapplication.walletora.domain.model.PaymentMethod
 import com.example.myapplication.walletora.domain.model.PostingRole
 import com.example.myapplication.walletora.domain.model.RecurrenceFrequency
 import com.example.myapplication.walletora.domain.model.SavingsAllocationType
+import com.example.myapplication.walletora.domain.model.SavingsGoalMode
 import com.example.myapplication.walletora.domain.model.SavingsGoalStatus
 import com.example.myapplication.walletora.domain.model.SystemAccountIds
 import com.example.myapplication.walletora.domain.model.TransactionPurpose
@@ -145,6 +147,56 @@ data class RecordExpenseRequest(
     val idempotencyKey: String = UUID.randomUUID().toString(),
 )
 
+/**
+ * Records an expense that a friend paid on the user's behalf.
+ *
+ * Double-entry behavior:
+ * - Debit SYS_EXPENSE (+amountMinor) so Expense Reports, Category charts, and Budgets include it.
+ * - Credit SYS_LOANS_PAYABLE (-amountMinor) and create/increment an I_OWE LoanEntity for the friend.
+ * - Zero change to the user's Cash Wallet or Bank balances until repayment is recorded.
+ */
+data class RecordFriendPaidExpenseRequest(
+    val amountMinor: Long,
+    val categoryId: String?,
+    val friendName: String,
+    val existingLoanId: String? = null,
+    val merchantOrRecipient: String? = null,
+    val occurredAtMillis: Long = System.currentTimeMillis(),
+    val dueDateMillis: Long? = null,
+    val notes: String? = null,
+    val referenceNumber: String? = null,
+    val reminderEnabled: Boolean = true,
+    val idempotencyKey: String = UUID.randomUUID().toString(),
+)
+
+data class CreateSavingsGoalRequest(
+    val name: String,
+    val targetAmountMinor: Long,
+    val mode: SavingsGoalMode = SavingsGoalMode.SEPARATE_RESERVE,
+    val linkedAccountId: String? = null,
+    val initialSavedMinor: Long = 0L,
+    val initialSavedSourceAccountId: String? = null, // null = already saved before Walletora (no account deduction)
+    val occurredAtMillis: Long = System.currentTimeMillis(),
+    val notes: String? = null,
+    val allowNegativeBalance: Boolean = false,
+    val allowPredatingOpening: Boolean = false,
+    val idempotencyKey: String = UUID.randomUUID().toString(),
+)
+
+/**
+ * Spends directly from a Separate Savings Reserve (Piggy Bank / Jar) without touching Cash Wallet
+ * or Bank balances while accurately recognizing the expense in Reports and Budgets.
+ */
+data class SpendFromSavingsRequest(
+    val goalId: String,
+    val amountMinor: Long,
+    val categoryId: String?,
+    val merchantOrRecipient: String? = null,
+    val occurredAtMillis: Long = System.currentTimeMillis(),
+    val notes: String? = null,
+    val idempotencyKey: String = UUID.randomUUID().toString(),
+)
+
 data class RecordBatchExpenseItem(
     val description: String,
     val amountMinor: Long,
@@ -157,6 +209,9 @@ data class RecordBatchExpenseItem(
     val occurredAtMillis: Long,
     val notes: String? = null,
     val referenceNumber: String? = null,
+    val friendName: String? = null,
+    val existingLoanId: String? = null,
+    val dueDateMillis: Long? = null,
 )
 
 data class RecordExpenseBatchRequest(
@@ -862,6 +917,143 @@ class FinancialLedgerEngine(
     }
 
     /**
+     * Records an expense paid by a friend on the user's behalf.
+     *
+     * Accounting invariant:
+     * - Recognizes the expense in SYS_EXPENSE under [RecordFriendPaidExpenseRequest.categoryId] on
+     *   [RecordFriendPaidExpenseRequest.occurredAtMillis] so Reports & Budgets include it accurately.
+     * - Credits SYS_LOANS_PAYABLE and creates or increments an active I_OWE [LoanEntity] for the friend.
+     * - Leaves all Cash Wallet, Bank, and Credit Card balances completely untouched until the user
+     *   repays the friend (at which point [recordLoanRepayment] deducts Cash/Bank without creating a
+     *   duplicate expense).
+     */
+    suspend fun recordFriendPaidExpense(request: RecordFriendPaidExpenseRequest): LedgerResult<String> {
+        if (request.amountMinor <= 0L) return LedgerResult.ValidationError("Expense amount must be greater than zero")
+        val friendName = request.friendName.trim()
+        if (friendName.isBlank()) return LedgerResult.ValidationError("Enter the friend's name who paid for this expense")
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Expense date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
+
+        return database.withTransaction {
+            val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
+            if (existing != null) return@withTransaction LedgerResult.Success(existing.id, duplicateSkipped = true)
+
+            val now = clockMillis()
+            val txId = UUID.randomUUID().toString()
+            val resolvedLoanId: String
+            val resolvedCounterparty: String
+
+            val targetExistingLoan = request.existingLoanId?.let { obligationDao.getLoanById(it) }
+            if (targetExistingLoan != null) {
+                if (targetExistingLoan.direction != LoanDirection.I_OWE || targetExistingLoan.status == LoanStatus.SETTLED) {
+                    return@withTransaction LedgerResult.ValidationError(
+                        "Selected friend balance is already settled or not a 'Money I Owe' record."
+                    )
+                }
+                resolvedLoanId = targetExistingLoan.id
+                resolvedCounterparty = targetExistingLoan.counterpartyName
+                val updatedPrincipal = Money.safeAdd(targetExistingLoan.principalMinor, request.amountMinor)
+                val updatedDueDate = targetExistingLoan.dueDateMillis ?: request.dueDateMillis
+                obligationDao.upsertLoan(
+                    targetExistingLoan.copy(
+                        principalMinor = updatedPrincipal,
+                        dueDateMillis = updatedDueDate,
+                        updatedAtMillis = now,
+                    )
+                )
+                recomputeLoanStatus(resolvedLoanId, now)
+            } else {
+                resolvedLoanId = UUID.randomUUID().toString()
+                resolvedCounterparty = friendName
+                val initialStatus = if (request.dueDateMillis != null && request.dueDateMillis < now) {
+                    LoanStatus.OVERDUE
+                } else {
+                    LoanStatus.ACTIVE
+                }
+                obligationDao.upsertLoan(
+                    LoanEntity(
+                        id = resolvedLoanId,
+                        direction = LoanDirection.I_OWE,
+                        counterpartyName = friendName,
+                        loanType = "Paid by Friend",
+                        principalMinor = request.amountMinor,
+                        isExistingPreInstall = false,
+                        loanDateMillis = request.occurredAtMillis,
+                        dueDateMillis = request.dueDateMillis,
+                        preferredAccountId = null,
+                        reminderEnabled = request.reminderEnabled,
+                        notes = request.notes?.trim()?.ifBlank { null },
+                        status = initialStatus,
+                        initialTransactionId = txId,
+                        createdAtMillis = now,
+                        updatedAtMillis = now,
+                    )
+                )
+            }
+
+            val merchantLabel = request.merchantOrRecipient?.trim()?.ifBlank { null }?.let {
+                "$it (Paid by $resolvedCounterparty)"
+            } ?: "Paid by $resolvedCounterparty"
+
+            val postings = listOf(
+                posting(
+                    txId = txId,
+                    accountId = SystemAccountIds.EXPENSE,
+                    amountMinor = request.amountMinor,
+                    role = PostingRole.PRINCIPAL,
+                    now = now,
+                    categoryId = request.categoryId,
+                    relatedType = "LOAN",
+                    relatedId = resolvedLoanId,
+                ),
+                posting(
+                    txId = txId,
+                    accountId = SystemAccountIds.LOANS_PAYABLE,
+                    amountMinor = -request.amountMinor,
+                    role = PostingRole.LIABILITY,
+                    now = now,
+                    categoryId = request.categoryId,
+                    relatedType = "LOAN",
+                    relatedId = resolvedLoanId,
+                ),
+            )
+
+            insertBalancedHeaderAndPostings(
+                header = TransactionHeaderEntity(
+                    id = txId,
+                    idempotencyKey = request.idempotencyKey,
+                    transactionType = TransactionType.EXPENSE,
+                    purpose = TransactionPurpose.ORDINARY_EXPENSE,
+                    paymentMethod = PaymentMethod.FRIEND_PAID,
+                    status = TransactionStatus.POSTED,
+                    currency = Money.DEFAULT_CURRENCY,
+                    displayAmountMinor = request.amountMinor,
+                    occurredAtMillis = request.occurredAtMillis,
+                    merchantOrRecipient = merchantLabel,
+                    referenceNumber = request.referenceNumber?.trim()?.ifBlank { null },
+                    notes = request.notes?.trim()?.ifBlank { null },
+                    categoryId = request.categoryId,
+                    relatedEntityType = "LOAN",
+                    relatedEntityId = resolvedLoanId,
+                    createdAtMillis = now,
+                    updatedAtMillis = now,
+                ),
+                postings = postings,
+            )
+
+            logAudit(
+                entityType = "LOAN",
+                entityId = resolvedLoanId,
+                action = "FRIEND_PAID_EXPENSE",
+                summary = "Recorded ${Money.format(request.amountMinor)} expense paid by $resolvedCounterparty",
+                nowMillis = now,
+            )
+            LedgerResult.Success(txId)
+        }
+    }
+
+    /**
      * Records multiple independent expenses atomically inside a single Room database transaction.
      *
      * Guarantees:
@@ -924,6 +1116,20 @@ class FinancialLedgerEngine(
                 if (item.feeMinor < 0L) {
                     return@withTransaction LedgerResult.ValidationError("$rowLabel: fee cannot be negative.")
                 }
+                if (item.paymentMethod == PaymentMethod.FRIEND_PAID) {
+                    if (item.friendName.isNullOrBlank()) {
+                        return@withTransaction LedgerResult.ValidationError("$rowLabel: enter the friend's name who paid.")
+                    }
+                    if (item.existingLoanId != null) {
+                        val existingLoan = obligationDao.getLoanById(item.existingLoanId)
+                            ?: return@withTransaction LedgerResult.ValidationError("$rowLabel: selected friend balance was not found.")
+                        if (existingLoan.direction != LoanDirection.I_OWE || existingLoan.status == LoanStatus.SETTLED) {
+                            return@withTransaction LedgerResult.ValidationError("$rowLabel: selected friend balance is already settled.")
+                        }
+                    }
+                    return@forEachIndexed
+                }
+
                 val account = resolvedAccounts.getOrPut(item.sourceAccountId) {
                     coreDao.getAccountById(item.sourceAccountId)
                         ?: return@withTransaction LedgerResult.ValidationError("$rowLabel: selected account was not found.")
@@ -981,11 +1187,120 @@ class FinancialLedgerEngine(
             // 3. Commit all N independent balanced transactions atomically
             val baseNow = clockMillis()
             val committedIds = mutableListOf<String>()
+            val batchFriendLoanIdsByName = mutableMapOf<String, String>()
             request.items.forEachIndexed { idx, item ->
-                val account = resolvedAccounts[item.sourceAccountId]!!
                 val rowNow = baseNow + idx.toLong()
                 val txId = UUID.randomUUID().toString()
                 val totalOutflow = Money.safeAdd(item.amountMinor, item.feeMinor)
+
+                if (item.paymentMethod == PaymentMethod.FRIEND_PAID) {
+                    val friendName = item.friendName!!.trim()
+                    val normalizedKey = friendName.lowercase()
+                    val targetLoanId = item.existingLoanId ?: batchFriendLoanIdsByName[normalizedKey]
+                    val resolvedLoanId: String
+                    val resolvedCounterparty: String
+                    val existingLoan = targetLoanId?.let { obligationDao.getLoanById(it) }
+                    if (existingLoan != null) {
+                        resolvedLoanId = existingLoan.id
+                        resolvedCounterparty = existingLoan.counterpartyName
+                        obligationDao.upsertLoan(
+                            existingLoan.copy(
+                                principalMinor = Money.safeAdd(existingLoan.principalMinor, totalOutflow),
+                                dueDateMillis = existingLoan.dueDateMillis ?: item.dueDateMillis,
+                                updatedAtMillis = rowNow,
+                            )
+                        )
+                        recomputeLoanStatus(resolvedLoanId, rowNow)
+                    } else {
+                        resolvedLoanId = UUID.randomUUID().toString()
+                        resolvedCounterparty = friendName
+                        val initialStatus = if (item.dueDateMillis != null && item.dueDateMillis < rowNow) {
+                            LoanStatus.OVERDUE
+                        } else {
+                            LoanStatus.ACTIVE
+                        }
+                        obligationDao.upsertLoan(
+                            LoanEntity(
+                                id = resolvedLoanId,
+                                direction = LoanDirection.I_OWE,
+                                counterpartyName = friendName,
+                                loanType = "Paid by Friend",
+                                principalMinor = totalOutflow,
+                                isExistingPreInstall = false,
+                                loanDateMillis = item.occurredAtMillis,
+                                dueDateMillis = item.dueDateMillis,
+                                preferredAccountId = null,
+                                reminderEnabled = true,
+                                notes = item.notes?.trim()?.ifBlank { null },
+                                status = initialStatus,
+                                initialTransactionId = txId,
+                                createdAtMillis = rowNow,
+                                updatedAtMillis = rowNow,
+                            )
+                        )
+                    }
+                    batchFriendLoanIdsByName[normalizedKey] = resolvedLoanId
+
+                    val rawTitle = item.merchantOrRecipient?.trim()?.ifBlank { null }
+                        ?: item.description.trim().ifBlank { null }
+                    val titleLabel = rawTitle?.let { "$it (Paid by $resolvedCounterparty)" }
+                        ?: "Paid by $resolvedCounterparty"
+                    val combinedNotes = buildList {
+                        val desc = item.description.trim()
+                        if (desc.isNotBlank() && rawTitle != desc) add(desc)
+                        item.notes?.trim()?.takeIf { it.isNotBlank() }?.let { add(it) }
+                    }.joinToString(" • ").ifBlank { null }
+
+                    val postings = listOf(
+                        posting(
+                            txId = txId,
+                            accountId = SystemAccountIds.EXPENSE,
+                            amountMinor = totalOutflow,
+                            role = PostingRole.PRINCIPAL,
+                            now = rowNow,
+                            categoryId = item.categoryId,
+                            relatedType = "LOAN",
+                            relatedId = resolvedLoanId,
+                        ),
+                        posting(
+                            txId = txId,
+                            accountId = SystemAccountIds.LOANS_PAYABLE,
+                            amountMinor = -totalOutflow,
+                            role = PostingRole.LIABILITY,
+                            now = rowNow,
+                            categoryId = item.categoryId,
+                            relatedType = "LOAN",
+                            relatedId = resolvedLoanId,
+                        ),
+                    )
+                    insertBalancedHeaderAndPostings(
+                        header = TransactionHeaderEntity(
+                            id = txId,
+                            idempotencyKey = "${request.idempotencyKey}_item_$idx",
+                            transactionType = TransactionType.EXPENSE,
+                            purpose = TransactionPurpose.ORDINARY_EXPENSE,
+                            paymentMethod = PaymentMethod.FRIEND_PAID,
+                            status = TransactionStatus.POSTED,
+                            currency = Money.DEFAULT_CURRENCY,
+                            displayAmountMinor = totalOutflow,
+                            occurredAtMillis = item.occurredAtMillis,
+                            merchantOrRecipient = titleLabel,
+                            referenceNumber = item.referenceNumber?.trim()?.ifBlank { null },
+                            notes = combinedNotes,
+                            categoryId = item.categoryId,
+                            relatedEntityType = "LOAN",
+                            relatedEntityId = resolvedLoanId,
+                            batchId = request.batchId,
+                            createdAtMillis = rowNow,
+                            updatedAtMillis = rowNow,
+                        ),
+                        postings = postings,
+                    )
+                    committedIds.add(txId)
+                    return@forEachIndexed
+                }
+
+                val account = resolvedAccounts[item.sourceAccountId]!!
                 val postings = mutableListOf(
                     posting(txId, SystemAccountIds.EXPENSE, item.amountMinor, PostingRole.PRINCIPAL, rowNow, categoryId = item.categoryId),
                     posting(txId, account.id, -item.amountMinor, PostingRole.PRINCIPAL, rowNow, categoryId = item.categoryId),
@@ -1515,6 +1830,11 @@ class FinancialLedgerEngine(
     suspend fun createLoan(request: CreateLoanRequest): LedgerResult<String> {
         if (request.counterpartyName.isBlank()) return LedgerResult.ValidationError("Person or organization name is required")
         if (request.principalMinor <= 0L) return LedgerResult.ValidationError("Principal amount must be greater than zero")
+        if (!request.isExistingPreInstall) {
+            checkNotFutureCompletedDate(request.loanDateMillis, "Loan date")?.let {
+                return LedgerResult.ValidationError(it)
+            }
+        }
 
         return database.withTransaction {
             val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
@@ -1830,9 +2150,14 @@ class FinancialLedgerEngine(
         if (request.providerName.isBlank()) return LedgerResult.ValidationError("Provider name is required")
         if (request.productName.isBlank()) return LedgerResult.ValidationError("Product or purchase name is required")
         if (request.totalPurchaseAmountMinor <= 0L) return LedgerResult.ValidationError("Total amount must be greater than zero")
-        if (request.downPaymentMinor < 0L) return LedgerResult.ValidationError("Down payment cannot be negative")
+        if (request.downPaymentMinor < 0L) return LedgerResult.ValidationError("First / already-paid amount cannot be negative")
         if (request.downPaymentMinor >= request.totalPurchaseAmountMinor) {
-            return LedgerResult.ValidationError("Down payment must be less than total purchase amount")
+            return LedgerResult.ValidationError("First / already-paid amount must be less than total purchase amount")
+        }
+        if (!request.isExistingPreInstall) {
+            checkNotFutureCompletedDate(request.purchaseDateMillis, "Purchase date")?.let {
+                return LedgerResult.ValidationError(it)
+            }
         }
 
         val financedPrincipal = Money.safeSubtract(request.totalPurchaseAmountMinor, request.downPaymentMinor)
@@ -1895,6 +2220,16 @@ class FinancialLedgerEngine(
                 postings.add(posting(txId, SystemAccountIds.INSTALLMENTS_PAYABLE, -financedPrincipal, PostingRole.LIABILITY, now, categoryId = request.categoryId, relatedType = "INSTALLMENT_PLAN", relatedId = planId))
             }
 
+            val cleanProvider = request.providerName.trim()
+            val cleanProduct = request.productName.trim()
+            val cleanMerchant = request.merchantName.trim()
+            val purchaseDisplayTitle = when {
+                cleanMerchant.isBlank() ||
+                    cleanMerchant.equals(cleanProvider, ignoreCase = true) ||
+                    cleanMerchant.equals(cleanProduct, ignoreCase = true) -> "$cleanProvider — $cleanProduct"
+                else -> "$cleanProvider — $cleanProduct ($cleanMerchant)"
+            }
+
             insertBalancedHeaderAndPostings(
                 header = TransactionHeaderEntity(
                     id = txId,
@@ -1905,7 +2240,7 @@ class FinancialLedgerEngine(
                     status = TransactionStatus.POSTED,
                     displayAmountMinor = if (request.isExistingPreInstall) financedPrincipal else request.totalPurchaseAmountMinor,
                     occurredAtMillis = request.purchaseDateMillis,
-                    merchantOrRecipient = "${request.providerName.trim()} — ${request.merchantName.trim().ifBlank { request.productName.trim() }}",
+                    merchantOrRecipient = purchaseDisplayTitle,
                     notes = request.notes?.trim()?.ifBlank { null },
                     categoryId = request.categoryId,
                     relatedEntityType = "INSTALLMENT_PLAN",
@@ -1919,9 +2254,9 @@ class FinancialLedgerEngine(
             obligationDao.upsertInstallmentPlan(
                 InstallmentPlanEntity(
                     id = planId,
-                    providerName = request.providerName.trim(),
-                    merchantName = request.merchantName.trim().ifBlank { request.providerName.trim() },
-                    productName = request.productName.trim(),
+                    providerName = cleanProvider,
+                    merchantName = cleanMerchant.ifBlank { cleanProvider },
+                    productName = cleanProduct,
                     totalPurchaseAmountMinor = request.totalPurchaseAmountMinor,
                     downPaymentMinor = request.downPaymentMinor,
                     financedPrincipalMinor = financedPrincipal,
@@ -1976,10 +2311,11 @@ class FinancialLedgerEngine(
                 return@withTransaction LedgerResult.ValidationError("Installment amount cannot be less than already paid amount")
             }
             val now = clockMillis()
+            val startNumber = updatedSlots.minOfOrNull { it.installmentNumber }?.coerceAtLeast(1) ?: 1
             obligationDao.upsertInstallmentSchedules(
                 updatedSlots.mapIndexed { index, item ->
                     val status = computeScheduleStatus(item.expectedAmountMinor, item.paidAmountMinor, item.dueDateMillis, now)
-                    item.copy(installmentNumber = index + 1, status = status, updatedAtMillis = now)
+                    item.copy(installmentNumber = startNumber + index, status = status, updatedAtMillis = now)
                 }
             )
             recomputeInstallmentPlanStatus(planId, now)
@@ -2353,6 +2689,83 @@ class FinancialLedgerEngine(
         }
     }
 
+    private suspend fun ensureSavingsReserveSystemAccount(nowMillis: Long) {
+        coreDao.insertAccountIgnore(
+            AccountEntity(
+                id = SystemAccountIds.SAVINGS_RESERVE,
+                bankName = "System",
+                nickname = "Separate Savings Reserve",
+                accountType = AccountType.SYSTEM_CONTROL,
+                accountGroup = AccountGroup.ASSET,
+                openingBalanceDateMillis = nowMillis,
+                isSystem = true,
+                createdAtMillis = nowMillis,
+                updatedAtMillis = nowMillis,
+            )
+        )
+    }
+
+    /**
+     * Creates a savings goal (defaulting to [SavingsGoalMode.SEPARATE_RESERVE], e.g. a piggy bank /
+     * separate savings jar kept outside liquid account balances) and optionally records an initial
+     * starting balance atomically.
+     */
+    suspend fun createSavingsGoal(request: CreateSavingsGoalRequest): LedgerResult<String> {
+        val cleanName = request.name.trim()
+        if (cleanName.isBlank()) return LedgerResult.ValidationError("Savings goal name is required")
+        if (request.targetAmountMinor <= 0L) return LedgerResult.ValidationError("Target amount must be greater than zero")
+        if (request.initialSavedMinor < 0L) return LedgerResult.ValidationError("Initial saved amount cannot be negative")
+        if (request.mode == SavingsGoalMode.LINKED_ACCOUNT_TRANSFER && request.linkedAccountId == null) {
+            return LedgerResult.ValidationError("Select a linked savings account")
+        }
+        if (request.initialSavedMinor > 0L) {
+            checkNotFutureCompletedDate(request.occurredAtMillis, "Initial savings date")?.let {
+                return LedgerResult.ValidationError(it)
+            }
+        }
+
+        return database.withTransaction {
+            val now = clockMillis()
+            val goalId = UUID.randomUUID().toString()
+            val goal = SavingsGoalEntity(
+                id = goalId,
+                name = cleanName,
+                targetAmountMinor = request.targetAmountMinor,
+                linkedAccountId = if (request.mode == SavingsGoalMode.LINKED_ACCOUNT_TRANSFER) request.linkedAccountId else null,
+                isVirtualReservation = request.mode == SavingsGoalMode.VIRTUAL_RESERVATION,
+                notes = request.notes?.trim()?.ifBlank { null },
+                status = SavingsGoalStatus.ACTIVE,
+                createdAtMillis = now,
+                updatedAtMillis = now,
+            )
+            obligationDao.upsertSavingsGoal(goal)
+
+            if (request.initialSavedMinor > 0L) {
+                val allocRes = allocateSavingsGoalInternal(
+                    goal = goal,
+                    signedAmountMinor = request.initialSavedMinor,
+                    sourceAccountIdForTransfer = request.initialSavedSourceAccountId,
+                    notes = if (request.initialSavedSourceAccountId == null && request.mode == SavingsGoalMode.SEPARATE_RESERVE) {
+                        "Initial balance already saved in $cleanName"
+                    } else {
+                        "Initial savings for $cleanName"
+                    },
+                    allowExceedEligibleFunds = false,
+                    occurredAtMillis = request.occurredAtMillis,
+                    isExternalMoney = request.mode == SavingsGoalMode.SEPARATE_RESERVE && request.initialSavedSourceAccountId == null,
+                    allowNegativeBalance = request.allowNegativeBalance,
+                    allowPredatingOpening = request.allowPredatingOpening,
+                    idempotencyKey = request.idempotencyKey,
+                    now = now,
+                )
+                if (allocRes is LedgerResult.ValidationError) {
+                    throw InsufficientFundsRollbackException(allocRes.message)
+                }
+            }
+            LedgerResult.Success(goalId)
+        }
+    }
+
     suspend fun allocateSavingsGoal(
         goalId: String,
         signedAmountMinor: Long,
@@ -2360,24 +2773,183 @@ class FinancialLedgerEngine(
         notes: String? = null,
         allowExceedEligibleFunds: Boolean = false,
         idempotencyKey: String = UUID.randomUUID().toString(),
+        occurredAtMillis: Long = clockMillis(),
+        isExternalMoney: Boolean = false,
+        allowNegativeBalance: Boolean = false,
+        allowPredatingOpening: Boolean = false,
     ): LedgerResult<Unit> {
         if (signedAmountMinor == 0L) return LedgerResult.ValidationError("Enter a non-zero amount")
+        checkNotFutureCompletedDate(
+            occurredAtMillis,
+            if (signedAmountMinor > 0L) "Savings deposit date" else "Savings withdrawal date",
+        )?.let {
+            return LedgerResult.ValidationError(it)
+        }
 
         return database.withTransaction {
             val goal = obligationDao.getSavingsGoalById(goalId)
                 ?: return@withTransaction LedgerResult.ValidationError("Savings goal not found")
-            val currentReserved = obligationDao.getReservedAmountForGoal(goalId)
-            val newReserved = Money.safeAdd(currentReserved, signedAmountMinor)
-            if (newReserved < 0L) {
-                return@withTransaction LedgerResult.ValidationError(
-                    "Withdrawal exceeds currently reserved amount (${Money.format(currentReserved)})"
-                )
+            allocateSavingsGoalInternal(
+                goal = goal,
+                signedAmountMinor = signedAmountMinor,
+                sourceAccountIdForTransfer = sourceAccountIdForTransfer,
+                notes = notes,
+                allowExceedEligibleFunds = allowExceedEligibleFunds,
+                occurredAtMillis = occurredAtMillis,
+                isExternalMoney = isExternalMoney,
+                allowNegativeBalance = allowNegativeBalance,
+                allowPredatingOpening = allowPredatingOpening,
+                idempotencyKey = idempotencyKey,
+                now = clockMillis(),
+            )
+        }
+    }
+
+    private suspend fun allocateSavingsGoalInternal(
+        goal: SavingsGoalEntity,
+        signedAmountMinor: Long,
+        sourceAccountIdForTransfer: String?,
+        notes: String?,
+        allowExceedEligibleFunds: Boolean,
+        occurredAtMillis: Long,
+        isExternalMoney: Boolean,
+        allowNegativeBalance: Boolean,
+        allowPredatingOpening: Boolean,
+        idempotencyKey: String,
+        now: Long,
+    ): LedgerResult<Unit> {
+        val currentReserved = obligationDao.getReservedAmountForGoal(goal.id)
+        val newReserved = Money.safeAdd(currentReserved, signedAmountMinor)
+        if (newReserved < 0L) {
+            return LedgerResult.ValidationError(
+                "Withdrawal exceeds currently saved amount (${Money.format(currentReserved)})"
+            )
+        }
+
+        var linkedTxId: String? = null
+        val allocationType: SavingsAllocationType
+
+        when (goal.savingsMode) {
+            SavingsGoalMode.SEPARATE_RESERVE -> {
+                allocationType = SavingsAllocationType.SEPARATE_RESERVE
+                val existingTx = ledgerDao.getHeaderByIdempotencyKey(idempotencyKey)
+                if (existingTx != null) return LedgerResult.Success(Unit, duplicateSkipped = true)
+
+                ensureSavingsReserveSystemAccount(now)
+                val absAmount = kotlin.math.abs(signedAmountMinor)
+                val txId = UUID.randomUUID().toString()
+
+                if (signedAmountMinor > 0L) {
+                    // Putting money INTO Separate Savings (Piggy Bank / Jar)
+                    if (isExternalMoney) {
+                        val postings = listOf(
+                            posting(txId, SystemAccountIds.SAVINGS_RESERVE, absAmount, PostingRole.PRINCIPAL, now, relatedType = "SAVINGS_GOAL", relatedId = goal.id),
+                            posting(txId, SystemAccountIds.OPENING_EQUITY, -absAmount, PostingRole.EQUITY, now, relatedType = "SAVINGS_GOAL", relatedId = goal.id),
+                        )
+                        insertBalancedHeaderAndPostings(
+                            header = TransactionHeaderEntity(
+                                id = txId,
+                                idempotencyKey = idempotencyKey,
+                                transactionType = TransactionType.SAVINGS_DEPOSIT,
+                                purpose = TransactionPurpose.OPENING_OR_RECONCILIATION,
+                                paymentMethod = PaymentMethod.CASH,
+                                status = TransactionStatus.POSTED,
+                                currency = Money.DEFAULT_CURRENCY,
+                                displayAmountMinor = absAmount,
+                                occurredAtMillis = occurredAtMillis,
+                                merchantOrRecipient = "Saved to ${goal.name}",
+                                notes = notes?.trim()?.ifBlank { null },
+                                relatedEntityType = "SAVINGS_GOAL",
+                                relatedEntityId = goal.id,
+                                createdAtMillis = now,
+                                updatedAtMillis = now,
+                            ),
+                            postings = postings,
+                        )
+                    } else {
+                        val sourceAccId = sourceAccountIdForTransfer
+                            ?: return LedgerResult.ValidationError("Select the Cash Wallet or Bank account to save from")
+                        val sourceAcc = coreDao.getAccountById(sourceAccId)
+                            ?: return LedgerResult.ValidationError("Selected source account was not found")
+                        if (sourceAcc.isSystem || sourceAcc.isArchived || !sourceAcc.accountType.isLiquidAsset) {
+                            return LedgerResult.ValidationError("Select an active Cash Wallet or Bank account")
+                        }
+                        validateBackdatedAccountMovement(
+                            account = sourceAcc,
+                            occurredAtMillis = occurredAtMillis,
+                            debitMinor = absAmount,
+                            allowNegativeBalance = allowNegativeBalance,
+                            allowPredatingOpening = allowPredatingOpening,
+                        )?.let { err -> return LedgerResult.ValidationError(err) }
+
+                        val postings = listOf(
+                            posting(txId, SystemAccountIds.SAVINGS_RESERVE, absAmount, PostingRole.PRINCIPAL, now, relatedType = "SAVINGS_GOAL", relatedId = goal.id),
+                            posting(txId, sourceAcc.id, -absAmount, PostingRole.PRINCIPAL, now, relatedType = "SAVINGS_GOAL", relatedId = goal.id),
+                        )
+                        insertBalancedHeaderAndPostings(
+                            header = TransactionHeaderEntity(
+                                id = txId,
+                                idempotencyKey = idempotencyKey,
+                                transactionType = TransactionType.SAVINGS_DEPOSIT,
+                                purpose = TransactionPurpose.INTERNAL_MOVEMENT,
+                                paymentMethod = if (sourceAcc.accountType == AccountType.CASH_WALLET) PaymentMethod.CASH else PaymentMethod.ONLINE_BANK_TRANSFER,
+                                status = TransactionStatus.POSTED,
+                                currency = sourceAcc.currency,
+                                displayAmountMinor = absAmount,
+                                occurredAtMillis = occurredAtMillis,
+                                merchantOrRecipient = "Saved to ${goal.name}",
+                                notes = notes?.trim()?.ifBlank { null },
+                                relatedEntityType = "SAVINGS_GOAL",
+                                relatedEntityId = goal.id,
+                                createdAtMillis = now,
+                                updatedAtMillis = now,
+                            ),
+                            postings = postings,
+                        )
+                    }
+                } else {
+                    // Taking money OUT of Separate Savings back into Cash Wallet or Bank Account
+                    val destAccId = sourceAccountIdForTransfer
+                        ?: return LedgerResult.ValidationError("Select the Cash Wallet or Bank account receiving this withdrawal")
+                    val destAcc = coreDao.getAccountById(destAccId)
+                        ?: return LedgerResult.ValidationError("Selected destination account was not found")
+                    if (destAcc.isSystem || destAcc.isArchived || !destAcc.accountType.isLiquidAsset) {
+                        return LedgerResult.ValidationError("Select an active Cash Wallet or Bank account")
+                    }
+                    checkPredatingOpeningBalance(destAcc, occurredAtMillis, allowPredatingOpening)?.let { err ->
+                        return LedgerResult.ValidationError(err)
+                    }
+
+                    val postings = listOf(
+                        posting(txId, destAcc.id, absAmount, PostingRole.PRINCIPAL, now, relatedType = "SAVINGS_GOAL", relatedId = goal.id),
+                        posting(txId, SystemAccountIds.SAVINGS_RESERVE, -absAmount, PostingRole.PRINCIPAL, now, relatedType = "SAVINGS_GOAL", relatedId = goal.id),
+                    )
+                    insertBalancedHeaderAndPostings(
+                        header = TransactionHeaderEntity(
+                            id = txId,
+                            idempotencyKey = idempotencyKey,
+                            transactionType = TransactionType.SAVINGS_WITHDRAWAL,
+                            purpose = TransactionPurpose.INTERNAL_MOVEMENT,
+                            paymentMethod = if (destAcc.accountType == AccountType.CASH_WALLET) PaymentMethod.CASH else PaymentMethod.ONLINE_BANK_TRANSFER,
+                            status = TransactionStatus.POSTED,
+                            currency = destAcc.currency,
+                            displayAmountMinor = absAmount,
+                            occurredAtMillis = occurredAtMillis,
+                            merchantOrRecipient = "Withdrawn from ${goal.name}",
+                            notes = notes?.trim()?.ifBlank { null },
+                            relatedEntityType = "SAVINGS_GOAL",
+                            relatedEntityId = goal.id,
+                            createdAtMillis = now,
+                            updatedAtMillis = now,
+                        ),
+                        postings = postings,
+                    )
+                }
+                linkedTxId = txId
             }
 
-            val now = clockMillis()
-            var linkedTxId: String? = null
-
-            if (goal.isVirtualReservation) {
+            SavingsGoalMode.VIRTUAL_RESERVATION -> {
+                allocationType = SavingsAllocationType.VIRTUAL_RESERVATION
                 // Ensure total virtual reservations do not silently exceed available eligible liquid funds
                 if (signedAmountMinor > 0L && !allowExceedEligibleFunds) {
                     val eligibleAccounts = coreDao.getAllAccounts().filter {
@@ -2395,17 +2967,20 @@ class FinancialLedgerEngine(
                         .sumOf { it.amountMinor }
                         .coerceAtLeast(0L)
                     if (currentlyReservedAll + signedAmountMinor > eligibleFunds) {
-                        return@withTransaction LedgerResult.ValidationError(
+                        return LedgerResult.ValidationError(
                             "Reservation exceeds available eligible funds (${Money.format((eligibleFunds - currentlyReservedAll).coerceAtLeast(0L))} unreserved)."
                         )
                     }
                 }
-            } else {
+            }
+
+            SavingsGoalMode.LINKED_ACCOUNT_TRANSFER -> {
+                allocationType = SavingsAllocationType.ACCOUNT_TRANSFER
                 // Real transfer to/from linked savings account
                 val targetSavingsAccId = goal.linkedAccountId
-                    ?: return@withTransaction LedgerResult.ValidationError("Linked savings account is required for transfer-backed goals")
+                    ?: return LedgerResult.ValidationError("Linked savings account is required for transfer-backed goals")
                 val counterpartyAccId = sourceAccountIdForTransfer
-                    ?: return@withTransaction LedgerResult.ValidationError("Select the source/destination account for this savings transfer")
+                    ?: return LedgerResult.ValidationError("Select the source/destination account for this savings transfer")
                 val fromId = if (signedAmountMinor > 0L) counterpartyAccId else targetSavingsAccId
                 val toId = if (signedAmountMinor > 0L) targetSavingsAccId else counterpartyAccId
                 val transferRes = recordInternalTransfer(
@@ -2414,36 +2989,141 @@ class FinancialLedgerEngine(
                         fromAccountId = fromId,
                         toAccountId = toId,
                         amountMinor = kotlin.math.abs(signedAmountMinor),
-                        occurredAtMillis = now,
+                        occurredAtMillis = occurredAtMillis,
                         notes = notes ?: "Savings Goal: ${goal.name}",
+                        allowNegativeBalance = allowNegativeBalance,
+                        allowPredatingOpening = allowPredatingOpening,
                         idempotencyKey = idempotencyKey,
                     )
                 )
                 when (transferRes) {
-                    is LedgerResult.ValidationError -> return@withTransaction transferRes
+                    is LedgerResult.ValidationError -> return transferRes
                     is LedgerResult.Success -> linkedTxId = transferRes.data
                 }
             }
+        }
+
+        obligationDao.upsertSavingsAllocation(
+            SavingsAllocationEntity(
+                id = UUID.randomUUID().toString(),
+                goalId = goal.id,
+                amountMinor = signedAmountMinor,
+                allocationType = allocationType,
+                linkedTransactionId = linkedTxId,
+                occurredAtMillis = occurredAtMillis,
+                notes = notes?.trim()?.ifBlank { null },
+                createdAtMillis = now,
+            )
+        )
+        val newStatus = when {
+            goal.status == SavingsGoalStatus.ARCHIVED -> SavingsGoalStatus.ARCHIVED
+            newReserved >= goal.targetAmountMinor -> SavingsGoalStatus.COMPLETED
+            else -> SavingsGoalStatus.ACTIVE
+        }
+        obligationDao.upsertSavingsGoal(goal.copy(status = newStatus, updatedAtMillis = now))
+        return LedgerResult.Success(Unit)
+    }
+
+    /**
+     * Spends money directly out of a [SavingsGoalMode.SEPARATE_RESERVE] savings goal (e.g. piggy bank)
+     * without altering Cash Wallet or Bank balances while recognizing the real expense under
+     * [SpendFromSavingsRequest.categoryId] in Reports and Budgets.
+     */
+    suspend fun spendFromSavingsGoal(request: SpendFromSavingsRequest): LedgerResult<String> {
+        if (request.amountMinor <= 0L) return LedgerResult.ValidationError("Expense amount must be greater than zero")
+        checkNotFutureCompletedDate(request.occurredAtMillis, "Expense date")?.let {
+            return LedgerResult.ValidationError(it)
+        }
+
+        return database.withTransaction {
+            val existing = ledgerDao.getHeaderByIdempotencyKey(request.idempotencyKey)
+            if (existing != null) return@withTransaction LedgerResult.Success(existing.id, duplicateSkipped = true)
+
+            val goal = obligationDao.getSavingsGoalById(request.goalId)
+                ?: return@withTransaction LedgerResult.ValidationError("Savings goal not found")
+            if (goal.savingsMode != SavingsGoalMode.SEPARATE_RESERVE) {
+                return@withTransaction LedgerResult.ValidationError(
+                    "Direct spending from savings is only available for Separate Savings goals. For other goals, withdraw and record a normal expense."
+                )
+            }
+            val currentSaved = obligationDao.getReservedAmountForGoal(goal.id)
+            if (request.amountMinor > currentSaved) {
+                return@withTransaction LedgerResult.ValidationError(
+                    "Expense exceeds currently saved amount in '${goal.name}' (${Money.format(currentSaved)})."
+                )
+            }
+
+            val now = clockMillis()
+            ensureSavingsReserveSystemAccount(now)
+            val txId = UUID.randomUUID().toString()
+            val postings = listOf(
+                posting(
+                    txId = txId,
+                    accountId = SystemAccountIds.EXPENSE,
+                    amountMinor = request.amountMinor,
+                    role = PostingRole.PRINCIPAL,
+                    now = now,
+                    categoryId = request.categoryId,
+                    relatedType = "SAVINGS_GOAL",
+                    relatedId = goal.id,
+                ),
+                posting(
+                    txId = txId,
+                    accountId = SystemAccountIds.SAVINGS_RESERVE,
+                    amountMinor = -request.amountMinor,
+                    role = PostingRole.PRINCIPAL,
+                    now = now,
+                    categoryId = request.categoryId,
+                    relatedType = "SAVINGS_GOAL",
+                    relatedId = goal.id,
+                ),
+            )
+            val title = request.merchantOrRecipient?.trim()?.ifBlank { null }?.let {
+                "$it (${goal.name})"
+            } ?: "Spent from ${goal.name}"
+
+            insertBalancedHeaderAndPostings(
+                header = TransactionHeaderEntity(
+                    id = txId,
+                    idempotencyKey = request.idempotencyKey,
+                    transactionType = TransactionType.SAVINGS_EXPENSE,
+                    purpose = TransactionPurpose.ORDINARY_EXPENSE,
+                    paymentMethod = PaymentMethod.CASH,
+                    status = TransactionStatus.POSTED,
+                    currency = Money.DEFAULT_CURRENCY,
+                    displayAmountMinor = request.amountMinor,
+                    occurredAtMillis = request.occurredAtMillis,
+                    merchantOrRecipient = title,
+                    notes = request.notes?.trim()?.ifBlank { null },
+                    categoryId = request.categoryId,
+                    relatedEntityType = "SAVINGS_GOAL",
+                    relatedEntityId = goal.id,
+                    createdAtMillis = now,
+                    updatedAtMillis = now,
+                ),
+                postings = postings,
+            )
 
             obligationDao.upsertSavingsAllocation(
                 SavingsAllocationEntity(
                     id = UUID.randomUUID().toString(),
                     goalId = goal.id,
-                    amountMinor = signedAmountMinor,
-                    allocationType = if (goal.isVirtualReservation) SavingsAllocationType.VIRTUAL_RESERVATION else SavingsAllocationType.ACCOUNT_TRANSFER,
-                    linkedTransactionId = linkedTxId,
-                    occurredAtMillis = now,
-                    notes = notes?.trim()?.ifBlank { null },
+                    amountMinor = -request.amountMinor,
+                    allocationType = SavingsAllocationType.SEPARATE_RESERVE,
+                    linkedTransactionId = txId,
+                    occurredAtMillis = request.occurredAtMillis,
+                    notes = request.notes?.trim()?.ifBlank { null } ?: "Spent: $title",
                     createdAtMillis = now,
                 )
             )
+            val newSaved = (currentSaved - request.amountMinor).coerceAtLeast(0L)
             val newStatus = when {
                 goal.status == SavingsGoalStatus.ARCHIVED -> SavingsGoalStatus.ARCHIVED
-                newReserved >= goal.targetAmountMinor -> SavingsGoalStatus.COMPLETED
+                newSaved >= goal.targetAmountMinor -> SavingsGoalStatus.COMPLETED
                 else -> SavingsGoalStatus.ACTIVE
             }
             obligationDao.upsertSavingsGoal(goal.copy(status = newStatus, updatedAtMillis = now))
-            LedgerResult.Success(Unit)
+            LedgerResult.Success(txId)
         }
     }
 
@@ -2467,6 +3147,27 @@ class FinancialLedgerEngine(
             }
             val originalPostings = ledgerDao.getPostingsForTransaction(transactionId)
             val now = clockMillis()
+
+            // Pre-check: if voiding a Friend-Paid Expense, ensure repayments don't exceed remaining principal
+            val friendPaidLoan = if (
+                original.paymentMethod == PaymentMethod.FRIEND_PAID &&
+                original.relatedEntityType == "LOAN" &&
+                original.relatedEntityId != null
+            ) {
+                val loan = obligationDao.getLoanById(original.relatedEntityId)
+                if (loan != null) {
+                    val paidSoFar = obligationDao.getActiveRepaymentsForLoan(loan.id).sumOf { it.principalPaidMinor }
+                    val reducedPrincipal = loan.principalMinor - original.displayAmountMinor
+                    if (reducedPrincipal < paidSoFar) {
+                        return@withTransaction LedgerResult.ValidationError(
+                            "Void repayments on '${loan.counterpartyName}' first before voiding this friend-paid expense."
+                        )
+                    }
+                }
+                loan
+            } else {
+                null
+            }
 
             // 1. Mark original header VOIDED
             ledgerDao.updateHeaderStatus(transactionId, TransactionStatus.VOIDED, now)
@@ -2510,6 +3211,34 @@ class FinancialLedgerEngine(
             )
 
             // 3. Roll back linked obligation records atomically
+            if (friendPaidLoan != null) {
+                val newPrincipal = (friendPaidLoan.principalMinor - original.displayAmountMinor).coerceAtLeast(0L)
+                obligationDao.upsertLoan(
+                    friendPaidLoan.copy(
+                        principalMinor = newPrincipal,
+                        status = if (newPrincipal == 0L) LoanStatus.SETTLED else friendPaidLoan.status,
+                        updatedAtMillis = now,
+                    )
+                )
+                if (newPrincipal > 0L) {
+                    recomputeLoanStatus(friendPaidLoan.id, now)
+                }
+            }
+
+            val linkedSavingsAlloc = obligationDao.getSavingsAllocationByTransactionId(transactionId)
+            if (linkedSavingsAlloc != null) {
+                obligationDao.deleteSavingsAllocationByTransactionId(transactionId)
+                obligationDao.getSavingsGoalById(linkedSavingsAlloc.goalId)?.let { goal ->
+                    val recomputed = obligationDao.getReservedAmountForGoal(goal.id).coerceAtLeast(0L)
+                    val newStatus = when {
+                        goal.status == SavingsGoalStatus.ARCHIVED -> SavingsGoalStatus.ARCHIVED
+                        recomputed >= goal.targetAmountMinor -> SavingsGoalStatus.COMPLETED
+                        else -> SavingsGoalStatus.ACTIVE
+                    }
+                    obligationDao.upsertSavingsGoal(goal.copy(status = newStatus, updatedAtMillis = now))
+                }
+            }
+
             val loanRepayment = obligationDao.getLoanRepaymentByTransactionId(transactionId)
             if (loanRepayment != null && !loanRepayment.isReversed) {
                 obligationDao.upsertLoanRepayment(loanRepayment.copy(isReversed = true))
@@ -2606,10 +3335,13 @@ class FinancialLedgerEngine(
                 TransactionType.EXISTING_INSTALLMENT_SETUP,
                 TransactionType.OPENING_BALANCE,
                 TransactionType.BALANCE_ADJUSTMENT,
+                TransactionType.SAVINGS_DEPOSIT,
+                TransactionType.SAVINGS_WITHDRAWAL,
+                TransactionType.SAVINGS_EXPENSE,
             )
 
             val now = clockMillis()
-            if (original.transactionType in linkedDateOnlyTypes) {
+            if (original.transactionType in linkedDateOnlyTypes || original.paymentMethod == PaymentMethod.FRIEND_PAID) {
                 // Validate new date against opening balance dates of touched non-system accounts
                 if (original.transactionType != TransactionType.OPENING_BALANCE) {
                     val postings = ledgerDao.getPostingsForTransaction(original.id)
@@ -2631,10 +3363,15 @@ class FinancialLedgerEngine(
                     request.newOccurredAtMillis
                 }
 
+                val canEditCategory = original.paymentMethod == PaymentMethod.FRIEND_PAID ||
+                    original.transactionType == TransactionType.SAVINGS_EXPENSE
+                val updatedCategoryId = if (canEditCategory) request.newCategoryId else original.categoryId
+
                 ledgerDao.upsertHeaders(
                     listOf(
                         original.copy(
                             occurredAtMillis = effectiveMillis,
+                            categoryId = updatedCategoryId,
                             merchantOrRecipient = request.newMerchantOrRecipient?.trim()?.ifBlank { null } ?: original.merchantOrRecipient,
                             referenceNumber = request.newReferenceNumber?.trim()?.ifBlank { null },
                             notes = request.newNotes?.trim()?.ifBlank { null },
@@ -2642,6 +3379,12 @@ class FinancialLedgerEngine(
                         )
                     )
                 )
+                if (canEditCategory && updatedCategoryId != original.categoryId) {
+                    val updatedPostings = ledgerDao.getPostingsForTransaction(original.id).map { p ->
+                        p.copy(categoryId = updatedCategoryId)
+                    }
+                    ledgerDao.upsertPostings(updatedPostings)
+                }
 
                 // Sync linked payment/origin date without ever modifying scheduled due dates
                 val loanRepayment = obligationDao.getLoanRepaymentByTransactionId(original.id)
@@ -2653,6 +3396,10 @@ class FinancialLedgerEngine(
                     if (loan != null && loan.initialTransactionId == original.id) {
                         obligationDao.upsertLoan(loan.copy(loanDateMillis = effectiveMillis, updatedAtMillis = now))
                     }
+                }
+                val linkedSavingsAlloc = obligationDao.getSavingsAllocationByTransactionId(original.id)
+                if (linkedSavingsAlloc != null) {
+                    obligationDao.upsertSavingsAllocation(linkedSavingsAlloc.copy(occurredAtMillis = effectiveMillis))
                 }
                 val instPayments = obligationDao.getInstallmentPaymentsByTransactionId(original.id)
                 instPayments.forEach { pay ->
@@ -3220,25 +3967,35 @@ class FinancialLedgerEngine(
     ): String? {
         if (!account.accountType.isLiquidAsset || additionalDebits.isEmpty()) return null
         val existingTxs = ledgerDao.getPostedTransactionsForAccountChronological(account.id)
-        val events = mutableListOf<Triple<Long, Int, Long>>()
+        val existingDailyDelta = mutableMapOf<LocalDate, Long>()
         existingTxs.forEach { tx ->
             val delta = tx.postings.filter { it.accountId == account.id }.sumOf { it.amountMinor }
             if (delta != 0L) {
-                val priority = if (tx.header.transactionType == TransactionType.OPENING_BALANCE) 0 else 1
-                events.add(Triple(tx.header.occurredAtMillis, priority, delta))
+                val day = RecurrenceDateCalculator.millisToLocalDate(tx.header.occurredAtMillis)
+                existingDailyDelta[day] = (existingDailyDelta[day] ?: 0L) + delta
             }
         }
+        val addedDailyDelta = mutableMapOf<LocalDate, Long>()
         additionalDebits.forEach { (ts, debitMinor) ->
-            events.add(Triple(ts, 2, -debitMinor))
+            if (debitMinor > 0L) {
+                val day = RecurrenceDateCalculator.millisToLocalDate(ts)
+                addedDailyDelta[day] = (addedDailyDelta[day] ?: 0L) - debitMinor
+            }
         }
-        events.sortWith(compareBy<Triple<Long, Int, Long>>({ it.first }, { it.second }))
+        val earliestAffectedDate = addedDailyDelta.keys.minOrNull() ?: return null
+        val allDays = (existingDailyDelta.keys + addedDailyDelta.keys).sorted()
 
-        var running = 0L
-        for ((ts, _, delta) in events) {
-            running += delta
-            if (running < 0L) {
-                val dateStr = RecurrenceDateCalculator.millisToLocalDate(ts)
-                return "Historical balance on $dateStr for ${account.nickname} would drop below zero (${Money.format(running, account.currency)}). Record earlier opening balance/income first or allow negative balance."
+        var runningExisting = 0L
+        var runningWithNew = 0L
+        for (day in allDays) {
+            val existingDelta = existingDailyDelta[day] ?: 0L
+            val newDelta = addedDailyDelta[day] ?: 0L
+            runningExisting += existingDelta
+            runningWithNew += existingDelta + newDelta
+            // Only flag negative balances on or after the earliest newly added debit date,
+            // and only when the new debit(s) actually push/worsen the end-of-day balance below zero.
+            if (!day.isBefore(earliestAffectedDate) && runningWithNew < 0L && runningWithNew < runningExisting) {
+                return "Historical balance on $day for ${account.nickname} would drop below zero (${Money.format(runningWithNew, account.currency)}). Record earlier opening balance/income first or allow negative balance."
             }
         }
         return null

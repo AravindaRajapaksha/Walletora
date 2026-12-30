@@ -594,7 +594,9 @@ fun TemplatesScreen(
                     FilterChip(selected = method == m, onClick = { methodName = m.name }, label = { Text(m.displayName) })
                 }
             }
-            AccountPickerDropdown("Default Account", state.activeAccounts, accId, { accId = it.account.id }, state.prefs.currency, state.prefs.hideBalances)
+            if (method != PaymentMethod.FRIEND_PAID) {
+                AccountPickerDropdown("Default Account", state.activeAccounts, accId, { accId = it.account.id }, state.prefs.currency, state.prefs.hideBalances)
+            }
             WalletoraTextField(
                 value = merchant,
                 onValueChange = { merchant = it },
@@ -724,6 +726,7 @@ fun SettingsScreen(
     var restoreError by remember { mutableStateOf<String?>(null) }
     var showPrivacyDialog by rememberSaveable { mutableStateOf(false) }
     var showAuditLogDialog by rememberSaveable { mutableStateOf(false) }
+    var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var showPracticeModeDialog by rememberSaveable { mutableStateOf(false) }
     var showFinancialResetDialog by rememberSaveable { mutableStateOf(false) }
     var showFactoryResetDialog by rememberSaveable { mutableStateOf(false) }
@@ -1113,7 +1116,9 @@ fun SettingsScreen(
                         showAuditLogDialog = true
                     }
                     HorizontalDivider(color = semantic.cardBorder)
-                    SettingsClickRow("About Walletora", "Version ${BuildConfig.VERSION_NAME} • Your money. Your control.") {}
+                    SettingsClickRow("About Walletora", "Version ${BuildConfig.VERSION_NAME} • Your money. Your control.") {
+                        showAboutDialog = true
+                    }
                 }
             }
         }
@@ -1164,10 +1169,14 @@ fun SettingsScreen(
             onPrimaryAction = {
                 if (pw1.length < 6) { err = "Use at least 6 characters"; return@WalletoraFullScreenFormDialog }
                 if (pw1 != pw2) { err = "Passwords do not match"; return@WalletoraFullScreenFormDialog }
-                viewModel.exportEncryptedBackup(pendingBackupUri, pw1) {
-                    showBackupPasswordDialog = false
-                    pendingBackupUriString = null
-                }
+                viewModel.exportEncryptedBackup(
+                    uri = pendingBackupUri,
+                    password = pw1,
+                    onDone = {
+                        showBackupPasswordDialog = false
+                        pendingBackupUriString = null
+                    },
+                )
             },
         ) {
             Text(
@@ -1264,10 +1273,13 @@ fun SettingsScreen(
                 Button(
                     enabled = !state.isSaving,
                     onClick = {
-                        viewModel.confirmRestoreBackup(bundle) {
-                            decodedRestoreBundle = null
-                            pendingRestoreUriString = null
-                        }
+                        viewModel.confirmRestoreBackup(
+                            bundle = bundle,
+                            onDone = {
+                                decodedRestoreBundle = null
+                                pendingRestoreUriString = null
+                            },
+                        )
                     },
                 ) { Text("Replace & Restore") }
             },
@@ -1312,6 +1324,38 @@ fun SettingsScreen(
                 }
             },
             confirmButton = { TextButton(onClick = { showAuditLogDialog = false }) { Text("Close") } },
+        )
+    }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("About Walletora") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Walletora ${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    Text(
+                        "Your money. Your control.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        "Offline-first personal finance manager built with a double-entry SQLCipher encrypted ledger, Sri Lankan bank & KOKO installment support, separate savings reserves, friend-paid expense tracking, and isolated Practice Mode.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    Text(
+                        "All balances reflect manually recorded entries stored locally on your device with zero cloud tracking or ads.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("Close") } },
         )
     }
 

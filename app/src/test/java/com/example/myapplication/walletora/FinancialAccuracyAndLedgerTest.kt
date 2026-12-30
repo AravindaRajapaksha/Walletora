@@ -30,7 +30,7 @@ class FinancialAccuracyAndLedgerTest {
     private lateinit var seeder: WalletoraDatabaseSeeder
     private lateinit var engine: FinancialLedgerEngine
 
-    private val baseTime = 1_798_500_000_000L // Fixed timestamp inside a single month
+    private val baseTime = System.currentTimeMillis() // Always synchronized with request defaults
 
     @Before
     fun setUp() = runTest {

@@ -424,6 +424,11 @@ fun CardPaymentScreen(
     var merchant by rememberSaveable { mutableStateOf("") }
     var amountInput by rememberSaveable { mutableStateOf("") }
     var selectedCategoryId by rememberSaveable { mutableStateOf(expenseCategories.firstOrNull()?.id) }
+    LaunchedEffect(expenseCategories) {
+        if (selectedCategoryId == null && expenseCategories.isNotEmpty()) {
+            selectedCategoryId = expenseCategories.first().id
+        }
+    }
     var occurredAtMillis by rememberSaveable {
         mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
     }
@@ -783,12 +788,20 @@ fun CardPaymentScreen(
     }
 
     if (showAddCardDialog) {
+        var cardSaved by rememberSaveable("card_pay_add_card_saved") { mutableStateOf(false) }
         AddCardFullScreenDialog(
             accounts = state.activeAccounts,
             isSaving = state.isSaving,
+            formSaved = cardSaved,
             onDismiss = { showAddCardDialog = false },
             onSave = { newCard ->
-                viewModel.saveCard(newCard, onSuccess = { showAddCardDialog = false })
+                viewModel.saveCard(
+                    card = newCard,
+                    onSuccess = {
+                        cardSaved = true
+                        showAddCardDialog = false
+                    },
+                )
             },
         )
     }

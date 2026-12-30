@@ -235,6 +235,17 @@ class WalletoraDatabaseSeeder(
                 createdAtMillis = nowMillis,
                 updatedAtMillis = nowMillis,
             ),
+            AccountEntity(
+                id = SystemAccountIds.SAVINGS_RESERVE,
+                bankName = "System",
+                nickname = "Separate Savings Reserve",
+                accountType = AccountType.SYSTEM_CONTROL,
+                accountGroup = AccountGroup.ASSET,
+                openingBalanceDateMillis = nowMillis,
+                isSystem = true,
+                createdAtMillis = nowMillis,
+                updatedAtMillis = nowMillis,
+            ),
             // Default physical Cash Wallet — initialized at zero (no fabricated transactions)
             AccountEntity(
                 id = SystemAccountIds.DEFAULT_CASH_WALLET,

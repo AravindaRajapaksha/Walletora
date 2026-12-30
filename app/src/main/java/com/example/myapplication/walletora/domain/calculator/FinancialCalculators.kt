@@ -112,17 +112,19 @@ object InstallmentScheduleCalculator {
         firstDueDate: LocalDate,
         intervalDays: Int = 30,
         useMonthlyCalendarSteps: Boolean = false,
+        startingInstallmentNumber: Int = 1,
         zoneId: ZoneId = ZoneId.systemDefault(),
     ): List<PlannedInstallmentSlot> {
         require(financedPrincipalMinor > 0L) { "Financed amount must be positive" }
         require(installmentCount in 1..120) { "Installment count must be between 1 and 120" }
+        require(startingInstallmentNumber >= 1) { "Starting installment number must be >= 1" }
 
         val baseAmount = financedPrincipalMinor / installmentCount
         val remainder = financedPrincipalMinor % installmentCount
         val anchorDay = firstDueDate.dayOfMonth
 
         return (1..installmentCount).map { idx ->
-            // Place remainder minor units on the final installment (or distribute 1 cent each to earliest)
+            // Place remainder minor units on the earliest installments so total matches exactly
             val amount = if (idx <= remainder) baseAmount + 1L else baseAmount
             val dueDate = if (idx == 1) {
                 firstDueDate
@@ -133,7 +135,7 @@ object InstallmentScheduleCalculator {
                 firstDueDate.plusDays(((idx - 1) * intervalDays).toLong())
             }
             PlannedInstallmentSlot(
-                installmentNumber = idx,
+                installmentNumber = startingInstallmentNumber + (idx - 1),
                 dueDateMillis = RecurrenceDateCalculator.localDateToStartOfDayMillis(dueDate, zoneId),
                 expectedAmountMinor = amount,
             )
@@ -339,6 +341,7 @@ data class FinancialSummaryMetrics(
     val outstandingInstallmentsMinor: Long,
     val totalOutstandingLiabilitiesMinor: Long,
     val totalOutstandingReceivablesMinor: Long,
+    val separateSavingsReserveMinor: Long = 0L,
 )
 
 data class CategoryBreakdownItem(
@@ -411,6 +414,7 @@ object ReportingCalculator {
         var loanPayables = 0L
         var installmentPayables = 0L
         var loanReceivables = 0L
+        var separateSavingsReserve = 0L
 
         for (tx in postedOnly) {
             val t = tx.header.occurredAtMillis
@@ -431,6 +435,7 @@ object ReportingCalculator {
                         p.accountId == SystemAccountIds.LOANS_PAYABLE -> loanPayables -= p.amountMinor
                         p.accountId == SystemAccountIds.INSTALLMENTS_PAYABLE -> installmentPayables -= p.amountMinor
                         p.accountId == SystemAccountIds.LOANS_RECEIVABLE -> loanReceivables += p.amountMinor
+                        p.accountId == SystemAccountIds.SAVINGS_RESERVE -> separateSavingsReserve += p.amountMinor
                     }
                 }
             }
@@ -458,7 +463,11 @@ object ReportingCalculator {
                 TransactionType.ATM_WITHDRAWAL,
                 TransactionType.CASH_DEPOSIT,
                 TransactionType.WALLET_TRANSFER,
+                TransactionType.SAVINGS_DEPOSIT,
+                TransactionType.SAVINGS_WITHDRAWAL,
             )
+            val isSavingsReserveMove = type == TransactionType.SAVINGS_DEPOSIT ||
+                type == TransactionType.SAVINGS_WITHDRAWAL
             val isOpeningOrAdjustment = type in setOf(
                 TransactionType.OPENING_BALANCE,
                 TransactionType.BALANCE_ADJUSTMENT,
@@ -484,9 +493,9 @@ object ReportingCalculator {
             }
 
             // External cash flows reflect actual money entering/leaving user's liquid accounts
-            // (excludes opening balances, reconciliations, and internal zero-net transfers;
+            // (excludes opening balances, reconciliations, savings reserve moves, and internal zero-net transfers;
             //  ATM fees on an ATM withdrawal DO produce a negative netLiquidDeltaForTx and count!)
-            if (!isOpeningOrAdjustment) {
+            if (!isOpeningOrAdjustment && !isSavingsReserveMove) {
                 if (netLiquidDeltaForTx > 0L) {
                     externalInflows += netLiquidDeltaForTx
                 } else if (netLiquidDeltaForTx < 0L) {
@@ -518,6 +527,7 @@ object ReportingCalculator {
             outstandingInstallmentsMinor = installmentPayables.coerceAtLeast(0L),
             totalOutstandingLiabilitiesMinor = totalLiabilities,
             totalOutstandingReceivablesMinor = loanReceivables.coerceAtLeast(0L),
+            separateSavingsReserveMinor = separateSavingsReserve.coerceAtLeast(0L),
         )
     }
 

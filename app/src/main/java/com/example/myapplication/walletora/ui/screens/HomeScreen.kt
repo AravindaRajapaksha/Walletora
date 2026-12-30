@@ -53,6 +53,7 @@ fun HomeScreen(
     onOpenTransactionDetail: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onOpenUpcomingTarget: (UpcomingPaymentItem) -> Unit,
+    onOpenSavingsGoals: () -> Unit = {},
 ) {
     val semantic = WalletoraThemeTokens.semantic
     val currency = state.prefs.currency
@@ -326,6 +327,15 @@ fun HomeScreen(
                             onClick = onOpenUpcoming,
                         )
                     }
+                    item {
+                        DashboardQuickAction(
+                            icon = Icons.Rounded.Savings,
+                            label = "Savings",
+                            tint = semantic.income,
+                            bg = semantic.incomeContainer,
+                            onClick = onOpenSavingsGoals,
+                        )
+                    }
                 }
             }
 
@@ -354,6 +364,52 @@ fun HomeScreen(
                             hideBalances = hide,
                             onClick = { onOpenAccountDetail(cc.account.id) },
                         )
+                    }
+                }
+            }
+
+            // 4b. Separate Savings Banner (only when user has separate savings — NEVER mixed into Total Available Money!)
+            if (state.totalSeparateSavingsMinor > 0L) {
+                item {
+                    WalletoraCard(
+                        onClick = onOpenSavingsGoals,
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentPadding = PaddingValues(14.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(semantic.incomeContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Savings,
+                                    contentDescription = null,
+                                    tint = semantic.income,
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Separate Savings", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "Excluded from account balances • Tap to withdraw or save",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            BalanceText(
+                                minorUnits = state.totalSeparateSavingsMinor,
+                                currency = currency,
+                                hideAmount = hide,
+                                style = WalletoraThemeTokens.numeric.balanceMedium,
+                                color = semantic.income,
+                            )
+                        }
                     }
                 }
             }

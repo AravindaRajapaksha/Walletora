@@ -26,9 +26,12 @@ import com.example.myapplication.walletora.export.XlsxReportExporter
 import com.example.myapplication.walletora.security.AppLockState
 import com.example.myapplication.walletora.security.FingerprintCapabilityStatus
 import com.example.myapplication.walletora.security.LockMode
+import com.example.myapplication.walletora.data.repository.InstallmentPlanWithDetails
+import com.example.myapplication.walletora.ui.WalletoraUiState
 import com.example.myapplication.walletora.ui.components.WalletoraDateHelper
 import com.example.myapplication.walletora.ui.components.WalletoraDateSelector
 import com.example.myapplication.walletora.ui.components.formatTimeMillis
+import com.example.myapplication.walletora.ui.screens.AddInstallmentPlanDialog
 import com.example.myapplication.walletora.ui.screens.AppearanceScreenContent
 import com.example.myapplication.walletora.ui.screens.FingerprintLockContent
 import com.example.myapplication.walletora.ui.theme.WalletoraTheme
@@ -746,5 +749,164 @@ class DateSelectionAndThemeTest {
         assertEquals(Color(0xFF3730A3), capturedHero)
         assertEquals("Unsaved 5000", savedDraft)
         composeRule.onNodeWithText("Unlock Walletora").assertIsDisplayed()
+    }
+
+    // =========================================================================
+    // KOKO 3-MONTH / 6-MONTH & ONGOING MID-PLAN INSTALLMENT TESTS
+    // =========================================================================
+
+    @Test
+    fun kokoInstallments_new3MonthAnd6MonthAndOngoingMidPlan_computeExactRemindersAndBalances() = runBlocking {
+        val bankId = (engine.createAccountWithOpeningBalance(
+            CreateAccountRequest(
+                bankName = "Bank of Ceylon (BOC)",
+                nickname = "Main Account",
+                accountType = AccountType.SAVINGS,
+                openingBalanceMinor = 50_000_00L,
+                openingBalanceDateMillis = RecurrenceDateCalculator.localDateToStartOfDayMillis(LocalDate.of(2026, 12, 1)),
+            )
+        ) as LedgerResult.Success).data
+
+        // 1. New 3-Month KOKO Purchase: 1st payment LKR 5,000 paid today + 2 upcoming reminders (#2, #3)
+        val slots3m = InstallmentScheduleCalculator.buildEqualSchedule(
+            financedPrincipalMinor = 10_000_00L,
+            installmentCount = 2,
+            firstDueDate = referenceToday.plusMonths(1),
+            useMonthlyCalendarSteps = true,
+            startingInstallmentNumber = 2,
+        )
+        val plan3mId = (engine.createInstallmentPlan(
+            CreateInstallmentPlanRequest(
+                providerName = "KOKO",
+                merchantName = "Daraz",
+                productName = "Wireless Earbuds",
+                totalPurchaseAmountMinor = 15_000_00L,
+                downPaymentMinor = 5_000_00L,
+                downPaymentAccountId = bankId,
+                isExistingPreInstall = false,
+                purchaseDateMillis = dateOnlyMillis(referenceToday),
+                customScheduleSlots = slots3m,
+                installmentCount = 2,
+                firstDueDate = referenceToday.plusMonths(1),
+                preferredAccountId = bankId,
+            )
+        ) as LedgerResult.Success).data
+
+        // Bank deducted ONLY 1st payment (50,000 - 5,000 = 45,000)
+        assertEquals(45_000_00L, db.ledgerDao().getAccountBalanceMinor(bankId))
+        val plan3m = db.obligationAndPlanningDao().getInstallmentPlanById(plan3mId)!!
+        val sched3m = db.obligationAndPlanningDao().getSchedulesForPlan(plan3mId)
+        val details3m = InstallmentPlanWithDetails(plan3m, sched3m, emptyList())
+        assertEquals(listOf(2, 3), sched3m.map { it.installmentNumber })
+        assertEquals(10_000_00L, details3m.remainingMinor)
+        assertEquals(3, details3m.totalInstallmentCount)
+        assertEquals(1, details3m.prePaidInstallmentsCount)
+        assertEquals(1, details3m.totalPaidInstallmentsCount)
+
+        // 2. Ongoing Mid-Plan KOKO (3-month plan, 1st paid before Walletora, 2nd & 3rd due: LKR 6,000/month)
+        val ongoingSlots = InstallmentScheduleCalculator.buildEqualSchedule(
+            financedPrincipalMinor = 12_000_00L,
+            installmentCount = 2,
+            firstDueDate = LocalDate.of(2027, 1, 10),
+            useMonthlyCalendarSteps = true,
+            startingInstallmentNumber = 2,
+        )
+        val ongoingId = (engine.createInstallmentPlan(
+            CreateInstallmentPlanRequest(
+                providerName = "KOKO",
+                merchantName = "Singer",
+                productName = "Blender",
+                totalPurchaseAmountMinor = 18_000_00L,
+                downPaymentMinor = 6_000_00L, // #1 already paid before Walletora (skipped)
+                downPaymentAccountId = null,
+                isExistingPreInstall = true,
+                purchaseDateMillis = dateOnlyMillis(LocalDate.of(2026, 12, 10)),
+                customScheduleSlots = ongoingSlots,
+                installmentCount = 2,
+                firstDueDate = LocalDate.of(2027, 1, 10),
+                preferredAccountId = bankId,
+            )
+        ) as LedgerResult.Success).data
+
+        // Ongoing plan MUST NOT deduct anything from bank today!
+        assertEquals(45_000_00L, db.ledgerDao().getAccountBalanceMinor(bankId))
+        val ongoingPlan = db.obligationAndPlanningDao().getInstallmentPlanById(ongoingId)!!
+        val ongoingSched = db.obligationAndPlanningDao().getSchedulesForPlan(ongoingId)
+        val ongoingDetails = InstallmentPlanWithDetails(ongoingPlan, ongoingSched, emptyList())
+        assertEquals(listOf(2, 3), ongoingSched.map { it.installmentNumber })
+        assertEquals(12_000_00L, ongoingDetails.remainingMinor)
+        assertEquals(3, ongoingDetails.totalInstallmentCount)
+        assertEquals(1, ongoingDetails.totalPaidInstallmentsCount)
+
+        // Pay #2 -> bank becomes 39,000, remaining becomes 6,000, paid count becomes 2 of 3!
+        val pay2 = engine.payInstallment(
+            PayInstallmentRequest(
+                planId = ongoingId,
+                scheduleId = ongoingSched.first().id,
+                principalAmountMinor = 6_000_00L,
+                payingAccountId = bankId,
+                paymentMethod = PaymentMethod.DEBIT_CARD,
+                paidAtMillis = dateOnlyMillis(referenceToday),
+            )
+        )
+        assertTrue(pay2 is LedgerResult.Success)
+        assertEquals(39_000_00L, db.ledgerDao().getAccountBalanceMinor(bankId))
+        val updatedSched = db.obligationAndPlanningDao().getSchedulesForPlan(ongoingId)
+        val updatedDetails = InstallmentPlanWithDetails(ongoingPlan, updatedSched, emptyList())
+        assertEquals(6_000_00L, updatedDetails.remainingMinor)
+        assertEquals(2, updatedDetails.totalPaidInstallmentsCount)
+        assertEquals(3, updatedDetails.totalInstallmentCount)
+    }
+
+    @Test
+    fun kokoInstallmentDialogUi_supports3m6mPerInstallmentAndOngoingMidPlanSelection() {
+        var submittedRequest: CreateInstallmentPlanRequest? = null
+
+        composeRule.setContent {
+            WalletoraTheme(themeMode = ThemeMode.DARK) {
+                AddInstallmentPlanDialog(
+                    state = WalletoraUiState(isReady = true),
+                    onDismiss = {},
+                    onLaunchPicker = {},
+                    onSubmit = { req, _ -> submittedRequest = req },
+                )
+            }
+        }
+        composeRule.waitForIdle()
+
+        // Both modes and 3M / 6M duration options visible immediately
+        composeRule.onNodeWithText("New Purchase").assertIsDisplayed()
+        composeRule.onNodeWithText("Ongoing Plan").assertIsDisplayed()
+        composeRule.onNodeWithText("3 Months").assertIsDisplayed()
+        composeRule.onNodeWithText("6 Months").assertIsDisplayed()
+
+        // Switch to Ongoing Plan -> "Which installment is due next?" with "2nd of 3" & "3rd of 3"
+        composeRule.onNodeWithText("Ongoing Plan").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Which installment is due next?").assertIsDisplayed()
+        composeRule.onNodeWithText("2nd of 3").assertIsDisplayed()
+        composeRule.onNodeWithText("3rd of 3").assertIsDisplayed()
+
+        // Switch to 6 Months -> updates to "2nd of 6"
+        composeRule.onNodeWithText("6 Months").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("2nd of 6").assertIsDisplayed()
+
+        // Switch back to 3 Months, enter per-installment LKR 6,000 + product name -> submits 2nd & 3rd only!
+        composeRule.onNodeWithText("3 Months").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Each monthly installment amount").performScrollTo().performTextInput("6000")
+        composeRule.onNodeWithText("Product / Purchase name").performScrollTo().performTextInput("Watch")
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Save Plan").performClick()
+        composeRule.waitForIdle()
+
+        val req = submittedRequest
+        assertNotNull("Save Plan must submit Ongoing 3-Month KOKO request", req)
+        assertTrue(req!!.isExistingPreInstall)
+        assertEquals(18_000_00L, req.totalPurchaseAmountMinor)
+        assertEquals(6_000_00L, req.downPaymentMinor)
+        assertEquals(listOf(2, 3), req.customScheduleSlots?.map { it.installmentNumber })
+        assertEquals(listOf(6_000_00L, 6_000_00L), req.customScheduleSlots?.map { it.expectedAmountMinor })
     }
 }

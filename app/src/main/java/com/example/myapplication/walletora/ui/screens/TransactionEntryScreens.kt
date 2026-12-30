@@ -288,6 +288,10 @@ fun AddExpenseScreen(
     var occurredAtMillis by rememberSaveable {
         mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
     }
+    var friendName by rememberSaveable { mutableStateOf("") }
+    var mergeIntoExistingFriendTab by rememberSaveable { mutableStateOf(true) }
+    var hasRepaymentDueDate by rememberSaveable { mutableStateOf(false) }
+    var repaymentDueEpochDay by rememberSaveable { mutableLongStateOf(LocalDate.now().plusDays(7).toEpochDay()) }
     var reference by rememberSaveable { mutableStateOf("") }
     var notes by rememberSaveable { mutableStateOf(startNotes) }
     var allowOverdraft by rememberSaveable { mutableStateOf(false) }
@@ -303,27 +307,44 @@ fun AddExpenseScreen(
         if (uri != null) attachedUriStrings = attachedUriStrings + uri.toString()
     }
 
+    val isFriendPaid = paymentMethod == PaymentMethod.FRIEND_PAID
+    val matchingOpenFriendLoan = remember(friendName, state.activeLoansIOwe) {
+        val q = friendName.trim()
+        if (q.isBlank()) null
+        else state.activeLoansIOwe.firstOrNull { it.loan.counterpartyName.equals(q, ignoreCase = true) }
+    }
+
     val eligibleAccounts = remember(state.activeAccounts, paymentMethod) {
         when (paymentMethod) {
             PaymentMethod.CASH -> state.activeCashWallets.ifEmpty { state.activeAccounts }
             PaymentMethod.CREDIT_CARD -> state.activeCreditCards.ifEmpty { state.activeAccounts }
             PaymentMethod.DEBIT_CARD, PaymentMethod.ONLINE_BANK_TRANSFER -> state.activeBankAccounts.ifEmpty { state.activeAccounts }
+            PaymentMethod.FRIEND_PAID -> emptyList()
             PaymentMethod.OTHER -> state.activeAccounts
         }
     }
 
+    LaunchedEffect(expenseCategories) {
+        if (selectedCategoryId == null && expenseCategories.isNotEmpty()) {
+            selectedCategoryId = expenseCategories.first().id
+        }
+    }
+
     LaunchedEffect(paymentMethod, eligibleAccounts) {
-        if (eligibleAccounts.none { it.account.id == selectedAccountId }) {
+        if (!isFriendPaid && eligibleAccounts.none { it.account.id == selectedAccountId }) {
             selectedAccountId = eligibleAccounts.firstOrNull()?.account?.id
         }
     }
 
-    val selectedAccount = state.activeAccounts.find { it.account.id == selectedAccountId }
+    val selectedAccount = if (isFriendPaid) null else state.activeAccounts.find { it.account.id == selectedAccountId }
     val parsedAmount = Money.parseToMinorUnits(amountInput)
     val amountError = if (amountInput.isNotBlank() && parsedAmount is Money.ParseResult.Error) parsedAmount.message else null
-    val isFormValid = parsedAmount is Money.ParseResult.Success && selectedAccountId != null && selectedCategoryId != null
+    val isFormValid = parsedAmount is Money.ParseResult.Success &&
+        selectedCategoryId != null &&
+        if (isFriendPaid) friendName.isNotBlank() else selectedAccountId != null
     val hasUnsaved = amountInput != startAmount ||
         merchant != startMerchant ||
+        friendName.isNotBlank() ||
         reference.isNotBlank() ||
         notes != startNotes ||
         attachedUriStrings.isNotEmpty()
@@ -331,7 +352,7 @@ fun AddExpenseScreen(
     WalletoraFormScreenScaffold(
         title = "Add Expenses",
         subtitle = "Single expense or batch daily entry",
-        primaryActionLabel = "Save Expense",
+        primaryActionLabel = if (isFriendPaid) "Save Friend-Paid Expense" else "Save Expense",
         primaryActionEnabled = isFormValid,
         isSaving = state.isSaving,
         hasUnsavedChanges = hasUnsaved,
@@ -340,29 +361,55 @@ fun AddExpenseScreen(
         onPrimaryAction = {
             val amt = (parsedAmount as Money.ParseResult.Success).minorUnits
             inlineError = null
-            viewModel.recordExpense(
-                request = RecordExpenseRequest(
-                    amountMinor = amt,
-                    categoryId = selectedCategoryId,
-                    paymentMethod = paymentMethod,
-                    sourceAccountId = selectedAccountId!!,
-                    linkedCardId = selectedCardId,
-                    merchantOrRecipient = merchant.ifBlank { null },
-                    occurredAtMillis = occurredAtMillis,
-                    referenceNumber = reference.ifBlank { null },
-                    notes = notes.ifBlank { null },
-                    allowNegativeBalance = allowOverdraft,
-                    allowPredatingOpening = allowPredatingOpening,
-                    idempotencyKey = idempotencyKey,
-                ),
-                attachmentUris = attachedUriStrings.map(Uri::parse),
-                templateUsedId = usedTemplateId,
-                onSuccess = {
-                    formSaved = true
-                    closeOnce()
-                },
-                onError = { err -> inlineError = err },
-            )
+            if (isFriendPaid) {
+                val dueMillis = if (hasRepaymentDueDate) {
+                    RecurrenceDateCalculator.localDateToStartOfDayMillis(LocalDate.ofEpochDay(repaymentDueEpochDay))
+                } else null
+                viewModel.recordFriendPaidExpense(
+                    request = RecordFriendPaidExpenseRequest(
+                        amountMinor = amt,
+                        categoryId = selectedCategoryId,
+                        friendName = friendName.trim(),
+                        existingLoanId = if (mergeIntoExistingFriendTab) matchingOpenFriendLoan?.loan?.id else null,
+                        merchantOrRecipient = merchant.ifBlank { null },
+                        occurredAtMillis = occurredAtMillis,
+                        dueDateMillis = dueMillis,
+                        referenceNumber = reference.ifBlank { null },
+                        notes = notes.ifBlank { null },
+                        idempotencyKey = idempotencyKey,
+                    ),
+                    attachmentUris = attachedUriStrings.map(Uri::parse),
+                    onSuccess = {
+                        formSaved = true
+                        closeOnce()
+                    },
+                    onError = { err -> inlineError = err },
+                )
+            } else {
+                viewModel.recordExpense(
+                    request = RecordExpenseRequest(
+                        amountMinor = amt,
+                        categoryId = selectedCategoryId,
+                        paymentMethod = paymentMethod,
+                        sourceAccountId = selectedAccountId!!,
+                        linkedCardId = selectedCardId,
+                        merchantOrRecipient = merchant.ifBlank { null },
+                        occurredAtMillis = occurredAtMillis,
+                        referenceNumber = reference.ifBlank { null },
+                        notes = notes.ifBlank { null },
+                        allowNegativeBalance = allowOverdraft,
+                        allowPredatingOpening = allowPredatingOpening,
+                        idempotencyKey = idempotencyKey,
+                    ),
+                    attachmentUris = attachedUriStrings.map(Uri::parse),
+                    templateUsedId = usedTemplateId,
+                    onSuccess = {
+                        formSaved = true
+                        closeOnce()
+                    },
+                    onError = { err -> inlineError = err },
+                )
+            }
         },
     ) {
         // Single Expense / Multiple Expenses mode selector
@@ -479,67 +526,171 @@ fun AddExpenseScreen(
             }
         }
 
-        // Source Account / Wallet Picker
-        AccountPickerDropdown(
-            label = if (paymentMethod == PaymentMethod.CREDIT_CARD) "Credit Card Account" else "Source Account / Wallet",
-            accounts = eligibleAccounts,
-            selectedAccountId = selectedAccountId,
-            onSelect = {
-                selectedAccountId = it.account.id
-                selectedCardId = null
-                inlineError = null
-            },
-            currency = state.prefs.currency,
-            hideBalances = state.prefs.hideBalances,
-        )
-
-        if (selectedAccount != null && selectedAccount.linkedCards.isNotEmpty() && paymentMethod == PaymentMethod.DEBIT_CARD) {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(selectedAccount.linkedCards, key = { it.id }) { card ->
-                    FilterChip(
-                        selected = selectedCardId == card.id,
-                        onClick = { selectedCardId = if (selectedCardId == card.id) null else card.id },
-                        label = { Text("${card.cardNickname}${card.lastFourDigits?.let { " ••••$it" } ?: ""}") },
-                        leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                    )
-                }
-            }
-        }
-
-        if (selectedAccount != null && parsedAmount is Money.ParseResult.Success) {
-            val isCc = selectedAccount.account.accountType == AccountType.CREDIT_CARD
-            val projected = if (isCc) {
-                selectedAccount.displayBalanceMinor + parsedAmount.minorUnits
-            } else {
-                selectedAccount.displayBalanceMinor - parsedAmount.minorUnits
-            }
-            val isShort = !isCc && projected < 0L
+        if (isFriendPaid) {
             WalletoraCard(
-                containerColor = if (isShort) semantic.warningContainer else MaterialTheme.colorScheme.surfaceVariant,
+                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                borderColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.25f),
                 contentPadding = PaddingValues(12.dp),
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        if (isCc) "Projected card debt" else "Projected ${selectedAccount.account.nickname} balance",
-                        style = MaterialTheme.typography.bodySmall,
+                    Icon(
+                        imageVector = Icons.Rounded.Handshake,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
                     )
                     Text(
-                        Money.format(projected, state.prefs.currency, hideAmount = state.prefs.hideBalances),
-                        style = WalletoraThemeTokens.numeric.balanceSmall,
-                        color = if (isShort) semantic.warning else MaterialTheme.colorScheme.onSurface,
+                        text = "Your Cash & Bank balances stay untouched. This expense counts in your Reports & Budgets and is added to Personal Loans → Money I Owe. When you pay your friend back later, it won't double-count the expense.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
                     )
                 }
-                if (isShort) {
+            }
+
+            if (state.activeLoansIOwe.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Friends you currently owe", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.activeLoansIOwe.distinctBy { it.loan.counterpartyName.lowercase() }, key = { it.loan.id }) { loanItem ->
+                            val selected = friendName.trim().equals(loanItem.loan.counterpartyName, ignoreCase = true)
+                            FilterChip(
+                                selected = selected,
+                                onClick = {
+                                    friendName = loanItem.loan.counterpartyName
+                                    mergeIntoExistingFriendTab = true
+                                    inlineError = null
+                                },
+                                label = {
+                                    Text(
+                                        "${loanItem.loan.counterpartyName} (${Money.formatCompact(loanItem.outstandingPrincipalMinor, state.prefs.currency, hideAmount = state.prefs.hideBalances)})"
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+
+            WalletoraTextField(
+                value = friendName,
+                onValueChange = { friendName = it; inlineError = null },
+                label = "Friend who paid *",
+                placeholder = "e.g., Kasun, Nimal",
+                capitalization = KeyboardCapitalization.Words,
+                imeAction = ImeAction.Next,
+            )
+
+            matchingOpenFriendLoan?.let { existingLoan ->
+                WalletoraCard(containerColor = MaterialTheme.colorScheme.surfaceVariant, contentPadding = PaddingValues(12.dp)) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Allow negative/backdated balance", style = MaterialTheme.typography.labelSmall)
-                        Switch(checked = allowOverdraft, onCheckedChange = { allowOverdraft = it })
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "Add to ${existingLoan.loan.counterpartyName}'s open balance",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium,
+                            )
+                            Text(
+                                "Current owed: ${Money.format(existingLoan.outstandingPrincipalMinor, state.prefs.currency, hideAmount = state.prefs.hideBalances)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(checked = mergeIntoExistingFriendTab, onCheckedChange = { mergeIntoExistingFriendTab = it })
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Set repayment due date & reminder", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
+                    Text("Optional — appears in Upcoming Payments", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                Switch(checked = hasRepaymentDueDate, onCheckedChange = { hasRepaymentDueDate = it })
+            }
+            if (hasRepaymentDueDate) {
+                LocalDatePickerButton(
+                    label = "Repayment Due Date",
+                    selectedDate = LocalDate.ofEpochDay(repaymentDueEpochDay),
+                    dateFormat = state.prefs.dateFormat,
+                    allowFutureDates = true,
+                    showQuickChips = false,
+                    onDateSelected = { repaymentDueEpochDay = it.toEpochDay() },
+                )
+            }
+        } else {
+            // Source Account / Wallet Picker
+            AccountPickerDropdown(
+                label = if (paymentMethod == PaymentMethod.CREDIT_CARD) "Credit Card Account" else "Source Account / Wallet",
+                accounts = eligibleAccounts,
+                selectedAccountId = selectedAccountId,
+                onSelect = {
+                    selectedAccountId = it.account.id
+                    selectedCardId = null
+                    inlineError = null
+                },
+                currency = state.prefs.currency,
+                hideBalances = state.prefs.hideBalances,
+            )
+
+            if (selectedAccount != null && selectedAccount.linkedCards.isNotEmpty() && paymentMethod == PaymentMethod.DEBIT_CARD) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(selectedAccount.linkedCards, key = { it.id }) { card ->
+                        FilterChip(
+                            selected = selectedCardId == card.id,
+                            onClick = { selectedCardId = if (selectedCardId == card.id) null else card.id },
+                            label = { Text("${card.cardNickname}${card.lastFourDigits?.let { " ••••$it" } ?: ""}") },
+                            leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                        )
+                    }
+                }
+            }
+
+            if (selectedAccount != null && parsedAmount is Money.ParseResult.Success) {
+                val isCc = selectedAccount.account.accountType == AccountType.CREDIT_CARD
+                val projected = if (isCc) {
+                    selectedAccount.displayBalanceMinor + parsedAmount.minorUnits
+                } else {
+                    selectedAccount.displayBalanceMinor - parsedAmount.minorUnits
+                }
+                val isShort = !isCc && projected < 0L
+                WalletoraCard(
+                    containerColor = if (isShort) semantic.warningContainer else MaterialTheme.colorScheme.surfaceVariant,
+                    contentPadding = PaddingValues(12.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            if (isCc) "Projected card debt" else "Projected ${selectedAccount.account.nickname} balance",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                        Text(
+                            Money.format(projected, state.prefs.currency, hideAmount = state.prefs.hideBalances),
+                            style = WalletoraThemeTokens.numeric.balanceSmall,
+                            color = if (isShort) semantic.warning else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    if (isShort) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                        ) {
+                            Text("Allow negative/backdated balance", style = MaterialTheme.typography.labelSmall)
+                            Switch(checked = allowOverdraft, onCheckedChange = { allowOverdraft = it })
+                        }
                     }
                 }
             }
@@ -1130,7 +1281,17 @@ fun AddIncomeScreen(
     var amountInput by rememberSaveable { mutableStateOf("") }
     var sourceName by rememberSaveable { mutableStateOf("") }
     var selectedCategoryId by rememberSaveable { mutableStateOf(incomeCategories.firstOrNull()?.id) }
+    LaunchedEffect(incomeCategories) {
+        if (selectedCategoryId == null && incomeCategories.isNotEmpty()) {
+            selectedCategoryId = incomeCategories.first().id
+        }
+    }
     var receivingAccountId by rememberSaveable { mutableStateOf(state.activeLiquidAccounts.firstOrNull()?.account?.id) }
+    LaunchedEffect(state.activeLiquidAccounts) {
+        if (receivingAccountId == null && state.activeLiquidAccounts.isNotEmpty()) {
+            receivingAccountId = state.activeLiquidAccounts.first().account.id
+        }
+    }
     var occurredAtMillis by rememberSaveable {
         mutableLongStateOf(WalletoraDateHelper.combineDateAndOptionalTime(LocalDate.now(), null))
     }
@@ -1759,7 +1920,7 @@ fun AddRefundScreen(
             }
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            items(PaymentMethod.entries) { m ->
+            items(PaymentMethod.entries.filter { it != PaymentMethod.FRIEND_PAID }) { m ->
                 FilterChip(selected = paymentMethod == m, onClick = { paymentMethodName = m.name }, label = { Text(m.displayName) })
             }
         }

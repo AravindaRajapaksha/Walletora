@@ -7,6 +7,7 @@ import androidx.room.PrimaryKey
 import com.example.myapplication.walletora.domain.model.BudgetPeriod
 import com.example.myapplication.walletora.domain.model.ReminderModuleType
 import com.example.myapplication.walletora.domain.model.SavingsAllocationType
+import com.example.myapplication.walletora.domain.model.SavingsGoalMode
 import com.example.myapplication.walletora.domain.model.SavingsGoalStatus
 import kotlinx.serialization.Serializable
 
@@ -54,6 +55,13 @@ data class SavingsGoalEntity(
     val createdAtMillis: Long,
     val updatedAtMillis: Long,
 )
+
+val SavingsGoalEntity.savingsMode: SavingsGoalMode
+    get() = when {
+        isVirtualReservation -> SavingsGoalMode.VIRTUAL_RESERVATION
+        linkedAccountId != null -> SavingsGoalMode.LINKED_ACCOUNT_TRANSFER
+        else -> SavingsGoalMode.SEPARATE_RESERVE
+    }
 
 @Serializable
 @Entity(

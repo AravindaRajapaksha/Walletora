@@ -486,25 +486,31 @@ fun TransactionRowItem(
 
     val isIncome = tx.postings.any { it.accountId == SystemAccountIds.INCOME }
     val isRefund = h.transactionType == TransactionType.REFUND
+    val isSavingsMove = h.transactionType == TransactionType.SAVINGS_DEPOSIT ||
+        h.transactionType == TransactionType.SAVINGS_WITHDRAWAL
     val isExpense = tx.postings.any { it.accountId == SystemAccountIds.EXPENSE } && !isIncome
     val isInternal = h.transactionType in setOf(
         TransactionType.INTERNAL_TRANSFER,
         TransactionType.ATM_WITHDRAWAL,
         TransactionType.CASH_DEPOSIT,
         TransactionType.WALLET_TRANSFER,
+        TransactionType.SAVINGS_DEPOSIT,
+        TransactionType.SAVINGS_WITHDRAWAL,
     )
     val isVoided = h.status == TransactionStatus.VOIDED
 
     val amountColor = when {
         isVoided -> semantic.neutral
         isIncome || isRefund -> semantic.income
+        h.transactionType == TransactionType.SAVINGS_WITHDRAWAL -> semantic.income
         isInternal -> semantic.transfer
         isExpense -> semantic.expense
         else -> MaterialTheme.colorScheme.onSurface
     }
     val signPrefix = when {
         isVoided -> ""
-        isIncome || isRefund -> "+"
+        isIncome || isRefund || h.transactionType == TransactionType.SAVINGS_WITHDRAWAL -> "+"
+        h.transactionType == TransactionType.SAVINGS_DEPOSIT -> "-"
         isInternal -> ""
         isExpense || h.transactionType in setOf(
             TransactionType.INSTALLMENT_PAYMENT,
@@ -523,7 +529,12 @@ fun TransactionRowItem(
     val accountName = tx.postings
         .firstOrNull { p -> accountsById[p.accountId]?.isSystem == false }
         ?.let { accountsById[it.accountId]?.nickname }
-        ?: ""
+        ?: when {
+            h.paymentMethod == PaymentMethod.FRIEND_PAID -> "Money I Owe"
+            h.transactionType == TransactionType.SAVINGS_EXPENSE -> "Separate Savings"
+            h.transactionType == TransactionType.SAVINGS_DEPOSIT -> "External → Savings"
+            else -> ""
+        }
 
     val subtitleParts = buildList {
         cat?.name?.let { if (it != title) add(it) }
@@ -533,18 +544,21 @@ fun TransactionRowItem(
     }
 
     val badgeColor = when {
+        isSavingsMove -> semantic.transferContainer
         cat != null -> Color(cat.colorHex).copy(alpha = 0.14f)
         isIncome -> semantic.incomeContainer
         isInternal -> semantic.transferContainer
         else -> semantic.neutralContainer
     }
     val iconTint = when {
+        isSavingsMove -> semantic.transfer
         cat != null -> Color(cat.colorHex)
         isIncome -> semantic.income
         isInternal -> semantic.transfer
         else -> MaterialTheme.colorScheme.primary
     }
     val iconVector = when {
+        isSavingsMove -> Icons.Rounded.Savings
         cat != null -> categoryIconForKey(cat.iconKey)
         isInternal -> Icons.AutoMirrored.Rounded.CompareArrows
         isIncome -> Icons.AutoMirrored.Rounded.TrendingUp

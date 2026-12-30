@@ -258,6 +258,7 @@ private fun WalletoraAuthenticatedContent(
                             UpcomingPaymentKind.LOAN -> navController.navigate(WalletoraRoutes.LOANS)
                         }
                     },
+                    onOpenSavingsGoals = { navController.navigate(WalletoraRoutes.SAVINGS_GOALS) },
                 )
             }
 

@@ -207,6 +207,12 @@ interface ObligationAndPlanningDao {
     @Query("SELECT COALESCE(SUM(amountMinor), 0) FROM savings_allocations WHERE goalId = :goalId")
     suspend fun getReservedAmountForGoal(goalId: String): Long
 
+    @Query("SELECT * FROM savings_allocations WHERE linkedTransactionId = :txId LIMIT 1")
+    suspend fun getSavingsAllocationByTransactionId(txId: String): SavingsAllocationEntity?
+
+    @Query("DELETE FROM savings_allocations WHERE linkedTransactionId = :txId")
+    suspend fun deleteSavingsAllocationByTransactionId(txId: String)
+
     @Query("SELECT * FROM savings_allocations ORDER BY createdAtMillis ASC")
     suspend fun getAllSavingsAllocations(): List<SavingsAllocationEntity>
 

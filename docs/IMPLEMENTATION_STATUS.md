@@ -1,6 +1,6 @@
 # Walletora — Implementation Status
 
-Last Updated: 2026-12-29
+Last Updated: 2026-12-30
 
 ## Phase Progress
 | Phase | Scope | Status | Verification |
@@ -18,7 +18,40 @@ Last Updated: 2026-12-29
 | Phase 11 | Electric Indigo Brand & Professional UI/UX Update | **COMPLETED** | 34/34 tests PASSED, 0 lint errors, 32 Light/Dark screenshots verified, live verified on Samsung SM-G990B2 (API 36) |
 | Phase 12 | Critical Save-Close Fix & Daily Finance Workflow Update | **COMPLETED** | 47/47 tests PASSED (Tests A-J, Room v1->v2 migration, 7 post-save auto-close NavHost flows), 0 lint errors, live verified in-place on Samsung SM-G990B2 (API 36) |
 | Phase 13 | Secure Account Management, Balance Correction, Data Reset & Practice Mode Update | **COMPLETED** | 61/61 tests PASSED (Required Test Cases A–L + UI/security edge cases), 0 lint errors, live in-place verified on Samsung SM-G990B2 (API 36) |
-| Phase 14 | **Complete Date Selection, Historical Transactions & Light/Dark/System Theme Settings Fix** | **COMPLETED** | 68/68 tests PASSED (Sections 19–21 historical financial scenario, tx date editing, timezone safety, Appearance persistence), 0 lint errors, live in-place verified on Samsung SM-G990B2 (API 36) |
+| Phase 14 | Complete Date Selection, Historical Transactions & Light/Dark/System Theme Settings Fix | **COMPLETED** | 68/68 tests PASSED (Sections 19–21 historical financial scenario, tx date editing, timezone safety, Appearance persistence), 0 lint errors, live in-place verified on Samsung SM-G990B2 (API 36) |
+| Phase 15 | KOKO 3M / 6M / Ongoing Mid-Plan Redesign & Full A-to-Z Device QA | **COMPLETED** | 70/70 tests PASSED, 0 lint errors, live A-to-Z verified in Practice Mode on Samsung SM-G990B2 (API 36) |
+| Phase 16 | **Friend-Paid Expenses (`Paid by Friend`), Separate Savings Reserve (Piggy Bank / Withdraw to Cash / Spend Directly) & Global Dialog Auto-Close Fix** | **COMPLETED** | **76/76 tests PASSED**, 0 lint errors, permanently installed via `adb install -r` on Samsung SM-G990B2 (API 36) |
+| Phase 17 | **Final Exhaustive A-to-Z App Audit, Chronological Ledger Fix & Live End-to-End Device QA** | **COMPLETED** | **77/77 tests PASSED**, 0 lint errors, 0 runtime crashes, full Practice Mode live QA verified & permanently installed via `adb install -r` on Samsung SM-G990B2 (API 36) |
+
+## Phase 17 — Final Exhaustive A-to-Z App Audit, Chronological Ledger Fix & Live Device QA
+- **Static Code Audit Across All 28 Forms, 17 Dialogs/Sheets & All NavHost Routes** plus **Live Interactive End-to-End QA** on Samsung SM-G990B2 (inside isolated Practice Mode) caught and resolved 7 additional edge cases:
+  1. **Chronological Balance Validator Fix (`FinancialLedgerEngine.checkChronologicalLiquidBalance`):** Switched to per-calendar-day running balance delta comparison starting from the earliest newly added debit date (`!day.isBefore(earliestAffectedDate) && runningWithNew < 0L && runningWithNew < runningExisting`). Previously, a pre-existing historical negative dip on an earlier day (e.g., Dec 29 `-250`) or same-day afternoon credit vs noon date-only timestamp falsely blocked a valid positive-balance debit/savings deposit on Today (Dec 30). Genuine backdated overdrafts and debits worsening negative dips remain strictly blocked unless explicitly overridden.
+  2. **Savings Deposit/Withdraw Recovery Toggles (`ReportsAndPlanningScreens.kt`):** Added `Allow negative account balance` and `Allow predating opening balance` switches directly inside the `inlineError` card of `SavingsGoalsScreen` and wired `allowPredatingOpening` to `viewModel.allocateSavings(...)`.
+  3. **Card Width Polish (`ObligationsScreens.kt`, `ReportsAndPlanningScreens.kt`):** Added `Modifier.fillMaxWidth()` to helper/description/error `WalletoraCard`s in `AddLoanDialog` and `SavingsGoalsScreen` so cards never render narrow.
+  4. **Cold-Start Auto-Selection (`PaymentsAndTransfersScreens.kt`, `TransactionEntryScreens.kt`):** Added `LaunchedEffect` auto-selection for `expenseCategories` in `CardPaymentScreen` and `incomeCategories` + `activeLiquidAccounts` in `AddIncomeScreen`.
+  5. **Refund Payment Method Filter (`TransactionEntryScreens.kt`):** Excluded irrelevant `PaymentMethod.FRIEND_PAID` ("Paid by Friend") from `RecordRefundScreen` chips.
+  6. **About Walletora Dialog (`MoreAndSettingsScreens.kt`):** Replaced empty click handler on `"About Walletora"` in `SettingsScreen` with a dedicated `AlertDialog` displaying app version, tagline, and offline architecture summary with `Close` button.
+  7. **Defensive `formSaved` Parity (`ObligationsScreens.kt`, `AccountsScreens.kt`, `PaymentsAndTransfersScreens.kt`):** Wired explicit `formSaved` state across `PayInstallmentDialog`, `EditInstallmentScheduleDialog`, `AddRecurringBillDialog`, `ConfirmBillOccurrenceDialog`, `AddCardFullScreenDialog`, and `CreditCardRepaymentFullScreenDialog`.
+- **Regression Coverage:** Added `chronologicalBalanceCheck_ignoresEarlierPreExistingDip_andHandlesSameDayOrdering_whileBlockingRealOverdraft` in `FriendPaidAndSeparateSavingsTest.kt`.
+- **Personal Workspace Integrity:** Exited Practice Mode cleanly back to untouched Personal Workspace (`LKR 39,333.33` total = `BOC Main LKR 35,333.33` + `Cash Wallet LKR 4,000.00`, `firstInstallTime=2026-12-29 14:07:43`, `lastUpdateTime=2026-12-30 13:17:40`).
+
+## Phase 16 — Friend-Paid Expenses, Separate Savings Reserve (Piggy Bank) & Global Dialog Auto-Close Fix
+- **Zero Database Schema Bump (Room v2 Preserved):** All new capabilities (`PaymentMethod.FRIEND_PAID`, `TransactionType.SAVINGS_DEPOSIT` / `SAVINGS_WITHDRAWAL` / `SAVINGS_EXPENSE`, `SavingsAllocationType.SEPARATE_RESERVE`, `SystemAccountIds.SAVINGS_RESERVE`) use Room's string TypeConverters and idempotent `WalletoraDatabaseSeeder.ensureSeeded()`, preserving 100% of existing SQLCipher personal data without schema changes.
+- **Friend-Paid Expenses (`FinancialLedgerEngine.recordFriendPaidExpense`, `recordExpenseBatch`, `AddExpenseScreen`, `MultipleExpensesSection`, `LoansScreen`, `AddLoanDialog`):**
+  - Added `PaymentMethod.FRIEND_PAID` ("Paid by Friend") inside **Single Expense**, **Multiple Expenses** (shared default & per-row override), and **Personal Loans & Debts → + → Friend Paid My Expense**.
+  - Atomically debits `SYS_EXPENSE` (so Expense Reports, Category charts, and Budgets record the expense on the real date) and credits `SYS_LOANS_PAYABLE` (creating or accumulating onto an existing active `Money I Owe` running friend tab) **without deducting Cash Wallet or Bank balances**.
+  - `LoansScreen` displays itemized `"Expenses Paid by <Friend>"` inside expandable friend cards; repaying via `Record Payment` or `Bank Transfer → Debt repayment` deducts Cash/Bank and settles the debt with **zero duplicate expense**.
+  - `voidTransaction` guards against voiding already-repaid friend expenses and rolls back loan principal cleanly when un-repaid.
+- **Separate Savings Reserve / Piggy Bank (`SystemAccountIds.SAVINGS_RESERVE`, `createSavingsGoal`, `allocateSavingsGoal`, `spendFromSavingsGoal`, `SavingsGoalsScreen`, `HomeScreen`):**
+  - Default mode for new savings plans is now **`Separate Savings (Piggy Bank / Jar)`** (`isVirtualReservation = false && linkedAccountId == null`), tracked via hidden system control account `SYS_SAVINGS_RESERVE` so saved balances are **strictly excluded from Bank/Cash Account balances and Total Available Money** (never double-counted or double-subtracted in `SafeToSpendCalculator`).
+  - Supports optional **"Already saved inside (optional)"** starting balance (pre-Walletora piggy bank cash without affecting Cash/Bank or Income), **+ Save Money** (deducts Cash/Bank into Separate Savings or adds external gift cash), **Withdraw / Use → Move to Cash / Bank** (increases Cash Wallet or chosen Bank balance without counting as earned income), and **Withdraw / Use → Spend Directly** (deducts directly from savings & records category expense without touching Cash/Bank).
+  - Added a `Savings` quick action and a distinct **`Separate Savings`** card on `HomeScreen` (below My Accounts, explicitly excluded from Total Available Money).
+- **Global Dialog Auto-Close Fix Caught Live On-Device:**
+  - Fixed 9 Kotlin trailing-lambda callbacks across `ObligationsScreens.kt` (Create Loan, Friend Paid Expense, Loan Repayment, Edit Installment Schedule, Create Recurring Bill, Confirm Bill Occurrence), `AccountsScreens.kt` (Archive Account), and `MoreAndSettingsScreens.kt` (Encrypted Backup Export, Backup Restore) where trailing lambdas had bound to `onError` instead of `onSuccess`/`onDone`.
+  - Fixed cold-start default expense category auto-selection via `LaunchedEffect(expenseCategories)` across `AddExpenseScreen`, `AddLoanDialog`, and `SavingsGoalsScreen`.
+
+## Phase 15 — KOKO 3M / 6M / Ongoing Mid-Plan Redesign
+- Upgraded `InstallmentScheduleCalculator.buildEqualSchedule`, `InstallmentPlanWithDetails`, `FinancialLedgerEngine`, and `AddInstallmentPlanDialog` to support **New Purchase** (1st installment paid on purchase date, rest scheduled as reminders) and **Ongoing Plan** (started before Walletora — select `3 Months` / `6 Months` / `Custom` and next due installment `#2 of 3`, `#3 of 3`, `#2–#6 of 6`), Per-Installment (default) vs Total Price input, clean `"KOKO — <Product>"` titles, and full-width remaining installments hero card.
 
 ## Phase 14 — Complete Date Selection, Historical Transactions & Light/Dark/System Theme Settings Fix
 - **Complete Report:** See `docs/DATE_SELECTION_AND_THEME_FIX.md`.

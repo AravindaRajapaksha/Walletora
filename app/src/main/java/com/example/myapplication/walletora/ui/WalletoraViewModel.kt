@@ -116,6 +116,20 @@ data class WalletoraUiState(
     val totalCreditCardDebtMinor: Long
         get() = activeCreditCards.sumOf { it.displayBalanceMinor }
 
+    val activeLoansIOwe: List<LoanWithProgress>
+        get() = loans.filter { it.loan.direction == LoanDirection.I_OWE && it.loan.status != LoanStatus.SETTLED }
+
+    /** Total money held in Separate Savings (Piggy Bank / Jar) goals — strictly excluded from liquid account balances. */
+    val totalSeparateSavingsMinor: Long
+        get() = savingsGoals
+            .filter { it.goal.status != SavingsGoalStatus.ARCHIVED && it.goal.savingsMode == SavingsGoalMode.SEPARATE_RESERVE }
+            .sumOf { it.currentReservedMinor }
+
+    val totalVirtualSavingsMinor: Long
+        get() = savingsGoals
+            .filter { it.goal.status != SavingsGoalStatus.ARCHIVED && it.goal.savingsMode == SavingsGoalMode.VIRTUAL_RESERVATION }
+            .sumOf { it.currentReservedMinor }
+
     val categoriesById: Map<String, CategoryEntity>
         get() = categories.associateBy { it.id }
 
@@ -968,6 +982,41 @@ class WalletoraViewModel(
         )
     }
 
+    fun recordFriendPaidExpense(
+        request: RecordFriendPaidExpenseRequest,
+        attachmentUris: List<Uri> = emptyList(),
+        onSuccess: (String) -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        runWorkspaceWrite(
+            work = { ws ->
+                val res = ws.ledgerEngine.recordFriendPaidExpense(request)
+                if (res is LedgerResult.Success && !res.duplicateSkipped) {
+                    attachFilesToTransaction(ws, res.data, attachmentUris)
+                }
+                res
+            },
+            onMainResult = { res ->
+                when (res) {
+                    is LedgerResult.Success -> {
+                        val msg = if (res.duplicateSkipped) {
+                            "Already recorded"
+                        } else {
+                            "Expense recorded & added to Money I Owe (${request.friendName.trim()})"
+                        }
+                        showMessage(msg, undoTxId = res.data)
+                        onSuccess(res.data)
+                    }
+                    is LedgerResult.ValidationError -> {
+                        showMessage(res.message, isError = true)
+                        onError(res.message)
+                    }
+                }
+            },
+            onMainError = onError,
+        )
+    }
+
     fun recordIncome(
         request: RecordIncomeRequest,
         attachmentUris: List<Uri> = emptyList(),
@@ -1346,24 +1395,84 @@ class WalletoraViewModel(
         )
     }
 
+    fun createSavingsGoal(
+        request: CreateSavingsGoalRequest,
+        onSuccess: (String) -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        runWorkspaceWrite(
+            work = { ws -> ws.ledgerEngine.createSavingsGoal(request) },
+            onMainResult = { res ->
+                when (res) {
+                    is LedgerResult.Success -> {
+                        showMessage("Savings goal '${request.name.trim()}' created")
+                        onSuccess(res.data)
+                    }
+                    is LedgerResult.ValidationError -> {
+                        showMessage(res.message, isError = true)
+                        onError(res.message)
+                    }
+                }
+            },
+            onMainError = onError,
+        )
+    }
+
     fun allocateSavings(
         goalId: String,
         signedMinor: Long,
         sourceAccountIdForTransfer: String? = null,
         notes: String? = null,
         allowExceedEligibleFunds: Boolean = false,
+        occurredAtMillis: Long = System.currentTimeMillis(),
+        isExternalMoney: Boolean = false,
+        allowNegativeBalance: Boolean = false,
+        allowPredatingOpening: Boolean = false,
         onSuccess: () -> Unit = {},
         onError: (String) -> Unit = {},
     ) {
         runWorkspaceWrite(
             work = { ws ->
-                ws.ledgerEngine.allocateSavingsGoal(goalId, signedMinor, sourceAccountIdForTransfer, notes, allowExceedEligibleFunds)
+                ws.ledgerEngine.allocateSavingsGoal(
+                    goalId = goalId,
+                    signedAmountMinor = signedMinor,
+                    sourceAccountIdForTransfer = sourceAccountIdForTransfer,
+                    notes = notes,
+                    allowExceedEligibleFunds = allowExceedEligibleFunds,
+                    occurredAtMillis = occurredAtMillis,
+                    isExternalMoney = isExternalMoney,
+                    allowNegativeBalance = allowNegativeBalance,
+                    allowPredatingOpening = allowPredatingOpening,
+                )
             },
             onMainResult = { res ->
                 when (res) {
                     is LedgerResult.Success -> {
-                        showMessage(if (signedMinor > 0L) "Added to savings goal" else "Withdrawn from savings goal")
+                        showMessage(if (signedMinor > 0L) "Added to savings" else "Withdrawn from savings")
                         onSuccess()
+                    }
+                    is LedgerResult.ValidationError -> {
+                        showMessage(res.message, isError = true)
+                        onError(res.message)
+                    }
+                }
+            },
+            onMainError = onError,
+        )
+    }
+
+    fun spendFromSavings(
+        request: SpendFromSavingsRequest,
+        onSuccess: (String) -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        runWorkspaceWrite(
+            work = { ws -> ws.ledgerEngine.spendFromSavingsGoal(request) },
+            onMainResult = { res ->
+                when (res) {
+                    is LedgerResult.Success -> {
+                        showMessage("Spent from savings recorded", undoTxId = res.data)
+                        onSuccess(res.data)
                     }
                     is LedgerResult.ValidationError -> {
                         showMessage(res.message, isError = true)

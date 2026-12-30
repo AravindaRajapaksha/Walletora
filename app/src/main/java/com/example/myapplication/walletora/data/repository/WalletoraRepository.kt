@@ -69,8 +69,30 @@ data class InstallmentPlanWithDetails(
     val paidInstallmentsCount: Int
         get() = schedules.count { it.status == InstallmentScheduleStatus.PAID }
 
+    /**
+     * Full number of installments in the plan (e.g., 3 for KOKO 3-month or 6 for KOKO 6-month),
+     * including any 1st-day or pre-Walletora paid installments whose numbers precede [schedules].
+     */
+    val totalInstallmentCount: Int
+        get() = maxOf(schedules.maxOfOrNull { it.installmentNumber } ?: 0, schedules.size)
+
+    /**
+     * Number of initial installments already settled on purchase day or before starting Walletora.
+     */
+    val prePaidInstallmentsCount: Int
+        get() = (totalInstallmentCount - schedules.size).coerceAtLeast(0)
+
+    val totalPaidInstallmentsCount: Int
+        get() = prePaidInstallmentsCount + paidInstallmentsCount
+
     val progressFraction: Float
-        get() = if (plan.financedPrincipalMinor <= 0L) 1f else (paidPrincipalMinor.toFloat() / plan.financedPrincipalMinor.toFloat()).coerceIn(0f, 1f)
+        get() = if (plan.totalPurchaseAmountMinor > 0L) {
+            (totalPaidIncludingDownPaymentMinor.toFloat() / plan.totalPurchaseAmountMinor.toFloat()).coerceIn(0f, 1f)
+        } else if (plan.financedPrincipalMinor <= 0L) {
+            1f
+        } else {
+            (paidPrincipalMinor.toFloat() / plan.financedPrincipalMinor.toFloat()).coerceIn(0f, 1f)
+        }
 }
 
 data class RecurringBillWithOccurrences(
@@ -273,7 +295,7 @@ class WalletoraRepository(
                             sourceId = planDetail.plan.id,
                             kind = UpcomingPaymentKind.INSTALLMENT,
                             title = "${planDetail.plan.providerName} — ${planDetail.plan.productName}",
-                            subtitle = "Installment #${sched.installmentNumber} of ${planDetail.schedules.size}",
+                            subtitle = "Installment #${sched.installmentNumber} of ${planDetail.totalInstallmentCount}",
                             dueDateMillis = sched.dueDateMillis,
                             amountMinor = remaining,
                             isOverdue = sched.status == InstallmentScheduleStatus.OVERDUE || sched.dueDateMillis < now,

@@ -696,7 +696,12 @@ private fun EditTransactionDialog(
         TransactionType.EXISTING_INSTALLMENT_SETUP,
         TransactionType.OPENING_BALANCE,
         TransactionType.BALANCE_ADJUSTMENT,
-    )
+        TransactionType.SAVINGS_DEPOSIT,
+        TransactionType.SAVINGS_WITHDRAWAL,
+        TransactionType.SAVINGS_EXPENSE,
+    ) || h.paymentMethod == PaymentMethod.FRIEND_PAID
+    val canEditLinkedCategory = h.paymentMethod == PaymentMethod.FRIEND_PAID ||
+        h.transactionType == TransactionType.SAVINGS_EXPENSE
     val initialAmount = remember(h.id) { Money.formatInputValue(h.displayAmountMinor) }
     val initialMerchant = h.merchantOrRecipient ?: ""
     val initialNotes = h.notes ?: ""
@@ -796,6 +801,8 @@ private fun EditTransactionDialog(
                 currency = h.currency,
                 hideBalances = state.prefs.hideBalances,
             )
+        }
+        if (!isLinkedDateOnlyEdit || canEditLinkedCategory) {
             val matchingCategories = remember(state.categories, h.transactionType) {
                 when (h.transactionType) {
                     TransactionType.INCOME -> state.categories.filter { !it.isArchived && it.categoryType == CategoryType.INCOME }

@@ -41,6 +41,7 @@ enum class PaymentMethod(val displayName: String) {
     DEBIT_CARD("Debit Card"),
     CREDIT_CARD("Credit Card"),
     ONLINE_BANK_TRANSFER("Online Bank Transfer"),
+    FRIEND_PAID("Paid by Friend"),
     OTHER("Other"),
 }
 
@@ -54,6 +55,9 @@ enum class TransactionType(val displayName: String) {
     ATM_WITHDRAWAL("ATM Withdrawal"),
     CASH_DEPOSIT("Cash Deposit"),
     WALLET_TRANSFER("Wallet Transfer"),
+    SAVINGS_DEPOSIT("Saved to Savings"),
+    SAVINGS_WITHDRAWAL("Withdrawn from Savings"),
+    SAVINGS_EXPENSE("Spent from Savings"),
     REFUND("Refund"),
     LOAN_GIVEN("Loan Given"),
     LOAN_RECEIVED("Loan Received"),
@@ -167,6 +171,23 @@ enum class SavingsGoalStatus(val displayName: String) {
 enum class SavingsAllocationType(val displayName: String) {
     VIRTUAL_RESERVATION("Virtual Reservation"),
     ACCOUNT_TRANSFER("Account Transfer"),
+    SEPARATE_RESERVE("Separate Savings Reserve"),
+}
+
+@Serializable
+enum class SavingsGoalMode(val displayName: String, val description: String) {
+    SEPARATE_RESERVE(
+        "Separate Savings (Piggy Bank / Jar)",
+        "Kept completely separate from your Bank & Cash account balances",
+    ),
+    VIRTUAL_RESERVATION(
+        "Virtual Reservation",
+        "Earmarked inside your existing liquid account balances",
+    ),
+    LINKED_ACCOUNT_TRANSFER(
+        "Linked Savings Account",
+        "Transfers money into an existing account from your Accounts list",
+    ),
 }
 
 @Serializable
@@ -238,5 +259,6 @@ object SystemAccountIds {
     const val LOANS_RECEIVABLE = "SYS_LOANS_RECEIVABLE"
     const val LOANS_PAYABLE = "SYS_LOANS_PAYABLE"
     const val INSTALLMENTS_PAYABLE = "SYS_INSTALLMENTS_PAYABLE"
+    const val SAVINGS_RESERVE = "SYS_SAVINGS_RESERVE"
     const val DEFAULT_CASH_WALLET = "CASH_WALLET_DEFAULT"
 }

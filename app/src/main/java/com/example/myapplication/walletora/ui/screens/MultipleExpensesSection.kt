@@ -48,6 +48,7 @@ data class MultipleExpenseRowDraft(
     val paymentMethodOverride: PaymentMethod? = null, // null = inherit batch default
     val accountIdOverride: String? = null,            // null = inherit batch default
     val linkedCardIdOverride: String? = null,
+    val friendNameOverride: String = "",
     val merchantOrRecipient: String = "",
     val notes: String = "",
     val dateOverrideMillis: Long? = null,             // null = inherit batch default date/time
@@ -78,6 +79,7 @@ private val MultipleExpenseRowsSaver = listSaver<List<MultipleExpenseRowDraft>, 
                 r.dateOverrideMillis?.toString().orEmpty(),
                 r.attachmentUriStrings.joinToString("\u001F"),
                 r.expanded.toString(),
+                r.friendNameOverride,
             )
         }
     },
@@ -98,6 +100,7 @@ private val MultipleExpenseRowsSaver = listSaver<List<MultipleExpenseRowDraft>, 
                 dateOverrideMillis = parts.getOrElse(9) { "" }.toLongOrNull(),
                 attachmentUriStrings = parts.getOrElse(10) { "" }.split("\u001F").filter { it.isNotBlank() },
                 expanded = parts.getOrElse(11) { "false" }.toBoolean(),
+                friendNameOverride = parts.getOrElse(12) { "" },
             )
         }
     },
@@ -141,6 +144,7 @@ fun MultipleExpensesScreenContent(
         PaymentMethod.CASH -> state.activeCashWallets.ifEmpty { state.activeAccounts }
         PaymentMethod.CREDIT_CARD -> state.activeCreditCards.ifEmpty { state.activeAccounts }
         PaymentMethod.DEBIT_CARD, PaymentMethod.ONLINE_BANK_TRANSFER -> state.activeBankAccounts.ifEmpty { state.activeAccounts }
+        PaymentMethod.FRIEND_PAID -> emptyList()
         PaymentMethod.OTHER -> state.activeAccounts
     }
 
@@ -154,9 +158,10 @@ fun MultipleExpensesScreenContent(
         )
     }
     var defaultCardId by rememberSaveable { mutableStateOf<String?>(null) }
+    var defaultFriendName by rememberSaveable { mutableStateOf("") }
 
     LaunchedEffect(defaultMethod, defaultEligibleAccounts) {
-        if (defaultEligibleAccounts.none { it.account.id == defaultAccountId }) {
+        if (defaultMethod != PaymentMethod.FRIEND_PAID && defaultEligibleAccounts.none { it.account.id == defaultAccountId }) {
             defaultAccountId = defaultEligibleAccounts.firstOrNull()?.account?.id
             defaultCardId = null
         }
@@ -224,20 +229,42 @@ fun MultipleExpensesScreenContent(
         val method: PaymentMethod,
         val account: AccountWithBalance?,
         val linkedCardId: String?,
+        val friendName: String?,
+        val existingFriendLoanId: String?,
         val parsedAmount: Money.ParseResult,
         val effectiveDateMillis: Long,
         val error: String?,
     )
 
-    val evaluated = remember(nonBlankRows, defaultMethod, defaultAccountId, defaultCardId, sharedDateMillis, state.activeAccounts) {
+    val evaluated = remember(
+        nonBlankRows,
+        defaultMethod,
+        defaultAccountId,
+        defaultCardId,
+        defaultFriendName,
+        sharedDateMillis,
+        state.activeAccounts,
+        state.activeLoansIOwe,
+    ) {
         nonBlankRows.map { row ->
             val method = row.paymentMethodOverride ?: defaultMethod
+            val isFriend = method == PaymentMethod.FRIEND_PAID
+            val resolvedFriend = if (isFriend) {
+                row.friendNameOverride.trim().ifBlank { defaultFriendName.trim() }
+            } else null
+            val matchedLoanId = if (isFriend && !resolvedFriend.isNullOrBlank()) {
+                state.activeLoansIOwe.firstOrNull {
+                    it.loan.counterpartyName.equals(resolvedFriend, ignoreCase = true)
+                }?.loan?.id
+            } else null
             val eligible = eligibleAccountsFor(method)
-            val resolvedAccId = row.accountIdOverride
-                ?.takeIf { id -> eligible.any { it.account.id == id } }
-                ?: if (row.paymentMethodOverride == null) defaultAccountId else eligible.firstOrNull()?.account?.id
-            val acc = state.activeAccounts.find { it.account.id == resolvedAccId }
-            val cardId = if (row.paymentMethodOverride == null && row.accountIdOverride == null) {
+            val resolvedAccId = if (isFriend) null else {
+                row.accountIdOverride
+                    ?.takeIf { id -> eligible.any { it.account.id == id } }
+                    ?: if (row.paymentMethodOverride == null) defaultAccountId else eligible.firstOrNull()?.account?.id
+            }
+            val acc = resolvedAccId?.let { id -> state.activeAccounts.find { it.account.id == id } }
+            val cardId = if (isFriend) null else if (row.paymentMethodOverride == null && row.accountIdOverride == null) {
                 defaultCardId
             } else {
                 row.linkedCardIdOverride
@@ -249,8 +276,9 @@ fun MultipleExpensesScreenContent(
             }
             val err = when {
                 parsed is Money.ParseResult.Error -> parsed.message
-                acc == null -> "Select a source account for ${method.displayName}"
-                method == PaymentMethod.CREDIT_CARD && acc.account.accountType != AccountType.CREDIT_CARD ->
+                isFriend && resolvedFriend.isNullOrBlank() -> "Enter the friend's name who paid"
+                !isFriend && acc == null -> "Select a source account for ${method.displayName}"
+                method == PaymentMethod.CREDIT_CARD && acc != null && acc.account.accountType != AccountType.CREDIT_CARD ->
                     "No active credit card account selected"
                 else -> null
             }
@@ -259,6 +287,8 @@ fun MultipleExpensesScreenContent(
                 method = method,
                 account = acc,
                 linkedCardId = cardId,
+                friendName = resolvedFriend?.ifBlank { null },
+                existingFriendLoanId = matchedLoanId,
                 parsedAmount = parsed,
                 effectiveDateMillis = row.dateOverrideMillis ?: sharedDateMillis,
                 error = err,
@@ -348,11 +378,13 @@ fun MultipleExpensesScreenContent(
                     amountMinor = amt,
                     categoryId = r.draft.categoryId,
                     paymentMethod = r.method,
-                    sourceAccountId = r.account!!.account.id,
+                    sourceAccountId = r.account?.account?.id.orEmpty(),
                     linkedCardId = r.linkedCardId,
                     merchantOrRecipient = r.draft.merchantOrRecipient.trim().ifBlank { null },
                     occurredAtMillis = r.effectiveDateMillis,
                     notes = r.draft.notes.trim().ifBlank { null },
+                    friendName = r.friendName,
+                    existingLoanId = r.existingFriendLoanId,
                 )
             }
             val rowAttachments = validRows.mapIndexedNotNull { idx, r ->
@@ -418,29 +450,52 @@ fun MultipleExpensesScreenContent(
                 }
             }
             Spacer(Modifier.height(10.dp))
-            AccountPickerDropdown(
-                label = if (defaultMethod == PaymentMethod.CREDIT_CARD) "Default Credit Card" else "Default Source Account / Wallet",
-                accounts = defaultEligibleAccounts,
-                selectedAccountId = defaultAccountId,
-                onSelect = {
-                    defaultAccountId = it.account.id
-                    defaultCardId = null
-                    inlineError = null
-                },
-                currency = currency,
-                hideBalances = hide,
-            )
-            val defAcc = state.activeAccounts.find { it.account.id == defaultAccountId }
-            if (defAcc != null && defAcc.linkedCards.isNotEmpty() && defaultMethod == PaymentMethod.DEBIT_CARD) {
-                Spacer(Modifier.height(8.dp))
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(defAcc.linkedCards, key = { it.id }) { card ->
-                        FilterChip(
-                            selected = defaultCardId == card.id,
-                            onClick = { defaultCardId = if (defaultCardId == card.id) null else card.id },
-                            label = { Text("${card.cardNickname}${card.lastFourDigits?.let { " ••••$it" } ?: ""}") },
-                            leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                        )
+            if (defaultMethod == PaymentMethod.FRIEND_PAID) {
+                if (state.activeLoansIOwe.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(state.activeLoansIOwe.distinctBy { it.loan.counterpartyName.lowercase() }, key = { "def_f_${it.loan.id}" }) { loanItem ->
+                            FilterChip(
+                                selected = defaultFriendName.trim().equals(loanItem.loan.counterpartyName, ignoreCase = true),
+                                onClick = { defaultFriendName = loanItem.loan.counterpartyName; inlineError = null },
+                                label = { Text(loanItem.loan.counterpartyName) },
+                            )
+                        }
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                WalletoraTextField(
+                    value = defaultFriendName,
+                    onValueChange = { defaultFriendName = it; inlineError = null },
+                    label = "Default Friend Who Paid *",
+                    placeholder = "e.g., Kasun",
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Next,
+                )
+            } else {
+                AccountPickerDropdown(
+                    label = if (defaultMethod == PaymentMethod.CREDIT_CARD) "Default Credit Card" else "Default Source Account / Wallet",
+                    accounts = defaultEligibleAccounts,
+                    selectedAccountId = defaultAccountId,
+                    onSelect = {
+                        defaultAccountId = it.account.id
+                        defaultCardId = null
+                        inlineError = null
+                    },
+                    currency = currency,
+                    hideBalances = hide,
+                )
+                val defAcc = state.activeAccounts.find { it.account.id == defaultAccountId }
+                if (defAcc != null && defAcc.linkedCards.isNotEmpty() && defaultMethod == PaymentMethod.DEBIT_CARD) {
+                    Spacer(Modifier.height(8.dp))
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(defAcc.linkedCards, key = { it.id }) { card ->
+                            FilterChip(
+                                selected = defaultCardId == card.id,
+                                onClick = { defaultCardId = if (defaultCardId == card.id) null else card.id },
+                                label = { Text("${card.cardNickname}${card.lastFourDigits?.let { " ••••$it" } ?: ""}") },
+                                leadingIcon = { Icon(Icons.Rounded.CreditCard, contentDescription = null, modifier = Modifier.size(16.dp)) },
+                            )
+                        }
                     }
                 }
             }
@@ -491,7 +546,10 @@ fun MultipleExpensesScreenContent(
             val rowAccId = row.accountIdOverride
                 ?.takeIf { id -> rowEligibleAccounts.any { it.account.id == id } }
                 ?: if (row.paymentMethodOverride == null) defaultAccountId else rowEligibleAccounts.firstOrNull()?.account?.id
-            val rowAcc = state.activeAccounts.find { it.account.id == rowAccId }
+            val rowAcc = if (rowMethod == PaymentMethod.FRIEND_PAID) null else state.activeAccounts.find { it.account.id == rowAccId }
+            val rowEffectiveFriend = if (rowMethod == PaymentMethod.FRIEND_PAID) {
+                row.friendNameOverride.trim().ifBlank { defaultFriendName.trim() }
+            } else ""
             val rowParsed = if (row.amountInput.isBlank()) null else Money.parseToMinorUnits(row.amountInput)
             val rowCategory = row.categoryId?.let { state.categoriesById[it] }
 
@@ -504,6 +562,8 @@ fun MultipleExpensesScreenContent(
                 effectiveDateMillis = row.dateOverrideMillis ?: sharedDateMillis,
                 effectiveMethod = rowMethod,
                 effectiveAccount = rowAcc,
+                effectiveFriendName = rowEffectiveFriend,
+                activeFriendNames = state.activeLoansIOwe.map { it.loan.counterpartyName }.distinctBy { it.lowercase() },
                 eligibleAccountsForRow = rowEligibleAccounts,
                 expenseCategories = expenseCategories,
                 amountError = (rowParsed as? Money.ParseResult.Error)?.message,
@@ -664,6 +724,8 @@ private fun MultipleExpenseRowCard(
     effectiveDateMillis: Long,
     effectiveMethod: PaymentMethod,
     effectiveAccount: AccountWithBalance?,
+    effectiveFriendName: String,
+    activeFriendNames: List<String>,
     eligibleAccountsForRow: List<AccountWithBalance>,
     expenseCategories: List<CategoryEntity>,
     amountError: String?,
@@ -700,7 +762,11 @@ private fun MultipleExpenseRowCard(
                     )
                 }
                 Text(
-                    text = "${effectiveMethod.displayName}${effectiveAccount?.let { " • ${it.account.nickname}" } ?: ""}",
+                    text = if (effectiveMethod == PaymentMethod.FRIEND_PAID) {
+                        "Paid by ${effectiveFriendName.ifBlank { "Friend (enter name)" }}"
+                    } else {
+                        "${effectiveMethod.displayName}${effectiveAccount?.let { " • ${it.account.nickname}" } ?: ""}"
+                    },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -860,38 +926,60 @@ private fun MultipleExpenseRowCard(
                         )
                     }
                 }
-                AccountPickerDropdown(
-                    label = if (effectiveMethod == PaymentMethod.CREDIT_CARD) "Credit Card" else "Source Account / Wallet",
-                    accounts = eligibleAccountsForRow,
-                    selectedAccountId = effectiveAccount?.account?.id,
-                    onSelect = { acc ->
-                        onChange(
-                            row.copy(
-                                paymentMethodOverride = effectiveMethod,
-                                accountIdOverride = acc.account.id,
-                                linkedCardIdOverride = null,
+                if (effectiveMethod == PaymentMethod.FRIEND_PAID) {
+                    if (activeFriendNames.isNotEmpty()) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(activeFriendNames, key = { "${row.rowId}_f_$it" }) { fName ->
+                                FilterChip(
+                                    selected = effectiveFriendName.equals(fName, ignoreCase = true),
+                                    onClick = { onChange(row.copy(friendNameOverride = fName)) },
+                                    label = { Text(fName) },
+                                )
+                            }
+                        }
+                    }
+                    WalletoraTextField(
+                        value = row.friendNameOverride,
+                        onValueChange = { onChange(row.copy(friendNameOverride = it)) },
+                        label = "Friend who paid (blank = default)",
+                        placeholder = effectiveFriendName.ifBlank { "e.g., Kasun" },
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Next,
+                    )
+                } else {
+                    AccountPickerDropdown(
+                        label = if (effectiveMethod == PaymentMethod.CREDIT_CARD) "Credit Card" else "Source Account / Wallet",
+                        accounts = eligibleAccountsForRow,
+                        selectedAccountId = effectiveAccount?.account?.id,
+                        onSelect = { acc ->
+                            onChange(
+                                row.copy(
+                                    paymentMethodOverride = effectiveMethod,
+                                    accountIdOverride = acc.account.id,
+                                    linkedCardIdOverride = null,
+                                )
                             )
-                        )
-                    },
-                    currency = currency,
-                    hideBalances = hideBalances,
-                )
-                if (effectiveAccount != null && effectiveAccount.linkedCards.isNotEmpty() && effectiveMethod == PaymentMethod.DEBIT_CARD) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(effectiveAccount.linkedCards, key = { it.id }) { card ->
-                            FilterChip(
-                                selected = row.linkedCardIdOverride == card.id,
-                                onClick = {
-                                    onChange(
-                                        row.copy(
-                                            paymentMethodOverride = effectiveMethod,
-                                            accountIdOverride = effectiveAccount.account.id,
-                                            linkedCardIdOverride = if (row.linkedCardIdOverride == card.id) null else card.id,
+                        },
+                        currency = currency,
+                        hideBalances = hideBalances,
+                    )
+                    if (effectiveAccount != null && effectiveAccount.linkedCards.isNotEmpty() && effectiveMethod == PaymentMethod.DEBIT_CARD) {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(effectiveAccount.linkedCards, key = { it.id }) { card ->
+                                FilterChip(
+                                    selected = row.linkedCardIdOverride == card.id,
+                                    onClick = {
+                                        onChange(
+                                            row.copy(
+                                                paymentMethodOverride = effectiveMethod,
+                                                accountIdOverride = effectiveAccount.account.id,
+                                                linkedCardIdOverride = if (row.linkedCardIdOverride == card.id) null else card.id,
+                                            )
                                         )
-                                    )
-                                },
-                                label = { Text("${card.cardNickname}${card.lastFourDigits?.let { " ••••$it" } ?: ""}") },
-                            )
+                                    },
+                                    label = { Text("${card.cardNickname}${card.lastFourDigits?.let { " ••••$it" } ?: ""}") },
+                                )
+                            }
                         }
                     }
                 }

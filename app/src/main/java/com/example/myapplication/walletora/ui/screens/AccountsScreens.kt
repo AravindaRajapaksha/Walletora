@@ -305,18 +305,27 @@ fun AccountsScreen(
     }
 
     if (showAddCardDialog) {
+        var cardSaved by rememberSaveable("accounts_add_card_saved") { mutableStateOf(false) }
         AddCardFullScreenDialog(
             accounts = state.activeAccounts,
             isSaving = state.isSaving,
+            formSaved = cardSaved,
             onDismiss = { showAddCardDialog = false },
             onSave = { card ->
-                viewModel.saveCard(card, onSuccess = { showAddCardDialog = false })
+                viewModel.saveCard(
+                    card = card,
+                    onSuccess = {
+                        cardSaved = true
+                        showAddCardDialog = false
+                    },
+                )
             },
         )
     }
 
     val repayTarget = repayCreditCardAccountId?.let { id -> state.accounts.find { it.account.id == id } }
     if (repayTarget != null) {
+        var repaySaved by rememberSaveable("accounts_repay_cc_saved_${repayTarget.account.id}") { mutableStateOf(false) }
         CreditCardRepaymentFullScreenDialog(
             creditCard = repayTarget,
             payingAccounts = state.activeLiquidAccounts,
@@ -324,9 +333,16 @@ fun AccountsScreen(
             dateFormat = state.prefs.dateFormat,
             hideBalances = hide,
             isSaving = state.isSaving,
+            formSaved = repaySaved,
             onDismiss = { repayCreditCardAccountId = null },
             onSubmit = { req ->
-                viewModel.recordCreditCardRepayment(req, onSuccess = { repayCreditCardAccountId = null })
+                viewModel.recordCreditCardRepayment(
+                    request = req,
+                    onSuccess = {
+                        repaySaved = true
+                        repayCreditCardAccountId = null
+                    },
+                )
             },
         )
     }
@@ -346,6 +362,7 @@ fun AddAccountScreen(
     onBack: () -> Unit,
 ) {
     var formSaved by rememberSaveable { mutableStateOf(false) }
+    var submitError by rememberSaveable { mutableStateOf<String?>(null) }
     val closeOnce = rememberOneShotClose(onBack)
     AddAccountFormScreen(
         initialTypeName = initialTypeName,
@@ -353,14 +370,17 @@ fun AddAccountScreen(
         dateFormat = state.prefs.dateFormat,
         isSaving = state.isSaving,
         formSaved = formSaved,
+        externalError = submitError,
         onBack = closeOnce,
         onSubmit = { req ->
+            submitError = null
             viewModel.createAccount(
                 request = req,
                 onSuccess = {
                     formSaved = true
                     closeOnce()
                 },
+                onError = { err -> submitError = err },
             )
         },
     )
@@ -375,6 +395,7 @@ fun AddAccountFormScreen(
     onSubmit: (CreateAccountRequest) -> Unit,
     formSaved: Boolean = false,
     dateFormat: DateFormatOption = DateFormatOption.DD_MMM_YYYY,
+    externalError: String? = null,
 ) {
     val startType = remember(initialTypeName) {
         runCatching { AccountType.valueOf(initialTypeName) }.getOrDefault(AccountType.SAVINGS)
@@ -657,8 +678,11 @@ fun AddAccountFormScreen(
             )
         }
 
-        errorText?.let {
-            Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+        (errorText ?: externalError)?.let { err ->
+            val semantic = WalletoraThemeTokens.semantic
+            WalletoraCard(containerColor = semantic.expenseContainer) {
+                Text(err, color = semantic.expense, style = MaterialTheme.typography.bodySmall)
+            }
         }
     }
 }
@@ -1568,17 +1592,26 @@ fun AccountDetailScreen(
     }
 
     if (showAddCardDialog) {
+        var detailCardSaved by rememberSaveable("detail_add_card_saved_${item.account.id}") { mutableStateOf(false) }
         AddCardFullScreenDialog(
             accounts = listOf(item),
             isSaving = state.isSaving,
+            formSaved = detailCardSaved,
             onDismiss = { showAddCardDialog = false },
             onSave = { card ->
-                viewModel.saveCard(card, onSuccess = { showAddCardDialog = false })
+                viewModel.saveCard(
+                    card = card,
+                    onSuccess = {
+                        detailCardSaved = true
+                        showAddCardDialog = false
+                    },
+                )
             },
         )
     }
 
     if (showRepayCcDialog) {
+        var detailRepaySaved by rememberSaveable("detail_repay_cc_saved_${item.account.id}") { mutableStateOf(false) }
         CreditCardRepaymentFullScreenDialog(
             creditCard = item,
             payingAccounts = state.activeLiquidAccounts,
@@ -1586,9 +1619,16 @@ fun AccountDetailScreen(
             dateFormat = state.prefs.dateFormat,
             hideBalances = hide,
             isSaving = state.isSaving,
+            formSaved = detailRepaySaved,
             onDismiss = { showRepayCcDialog = false },
             onSubmit = { req ->
-                viewModel.recordCreditCardRepayment(req, onSuccess = { showRepayCcDialog = false })
+                viewModel.recordCreditCardRepayment(
+                    request = req,
+                    onSuccess = {
+                        detailRepaySaved = true
+                        showRepayCcDialog = false
+                    },
+                )
             },
         )
     }
@@ -1625,9 +1665,11 @@ fun AccountDetailScreen(
                 } else {
                     Button(
                         onClick = {
-                            viewModel.archiveAccount(acc.id, forceNonZero = false) {
-                                showArchiveConfirm = false
-                            }
+                            viewModel.archiveAccount(
+                                accountId = acc.id,
+                                forceNonZero = false,
+                                onSuccess = { showArchiveConfirm = false },
+                            )
                         }
                     ) {
                         Text("Archive Account")
@@ -1645,6 +1687,7 @@ fun AccountDetailScreen(
 fun AddCardFullScreenDialog(
     accounts: List<AccountWithBalance>,
     isSaving: Boolean,
+    formSaved: Boolean = false,
     onDismiss: () -> Unit,
     onSave: (CardEntity) -> Unit,
 ) {
@@ -1666,6 +1709,7 @@ fun AddCardFullScreenDialog(
         primaryActionEnabled = eligibleAccounts.isNotEmpty() && cardNickname.isNotBlank() && selectedAccountId != null,
         isSaving = isSaving,
         hasUnsavedChanges = hasUnsaved,
+        formSaved = formSaved,
         onDismissConfirmed = onDismiss,
         onPrimaryAction = {
             val now = System.currentTimeMillis()
@@ -1770,6 +1814,7 @@ private fun CreditCardRepaymentFullScreenDialog(
     dateFormat: DateFormatOption,
     hideBalances: Boolean,
     isSaving: Boolean,
+    formSaved: Boolean = false,
     onDismiss: () -> Unit,
     onSubmit: (RecordCreditCardRepaymentRequest) -> Unit,
 ) {
@@ -1792,6 +1837,7 @@ private fun CreditCardRepaymentFullScreenDialog(
         primaryActionEnabled = parsedAmt is Money.ParseResult.Success && payingAccId != null,
         isSaving = isSaving,
         hasUnsavedChanges = hasUnsaved,
+        formSaved = formSaved,
         onDismissConfirmed = onDismiss,
         onPrimaryAction = {
             val amt = (parsedAmt as Money.ParseResult.Success).minorUnits

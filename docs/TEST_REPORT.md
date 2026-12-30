@@ -1,11 +1,20 @@
 # Walletora — Test Report
 
-Last Executed: 2026-12-29
+Last Executed: 2026-12-30
 
 ## 1. Automated Unit, Robolectric Integration, Migration & Compose UI Tests (`:app:testDebugUnitTest`)
-**Result: PASSED (68 tests executed, 0 failed, 0 skipped)**
+**Result: PASSED (77 tests executed, 0 failed, 0 skipped)**
 
-### `DateSelectionAndThemeTest` (7 new tests — Phase 14)
+### `FriendPaidAndSeparateSavingsTest` (7 ledger + Compose UI tests — Phases 16 & 17)
+- `friendPaidExpense_singleAndRunningTab_recognizesExpenseWithoutTouchingCashAndRepaysCleanly` — **PASSED** (Kasun pays LKR 1,500 Lunch + LKR 500 Bus merged into Kasun's running open balance -> Cash Wallet untouched at LKR 10,000, Expense Report = LKR 2,000, Loan Payable = LKR 2,000; repaying LKR 2,000 deducts Cash to LKR 8,000, settles loan, zero duplicate expense; voiding repaid expense safely blocked; double-entry zero-sum verified)
+- `multipleExpensesBatch_withFriendPaidRows_accumulatesAndRollsBackAtomically` — **PASSED** (Mixed Cash LKR 300 + two `FRIEND_PAID` rows for Nimal LKR 400 + LKR 600 deducts only LKR 300 from Cash and accumulates LKR 1,000 under Nimal; `voidExpenseBatch` atomically restores Cash to LKR 10,000 and resets Nimal's loan cleanly)
+- `separateSavingsReserve_staysExcludedFromAccounts_andSupportsWithdrawToCashAndDirectSpend` — **PASSED** (Separate Savings "Piggy Bank" with LKR 5,000 initial saved stays strictly excluded from Cash Wallet & Total Available Liquid Balance and Earned Income; depositing LKR 2,000 from Cash reduces Cash to LKR 8,000 with zero Expense/Income & zero Safe-to-Spend double-subtraction; withdrawing LKR 3,000 back to Cash Wallet increases Cash to LKR 11,000 with zero Earned Income; spending LKR 1,500 directly from savings records Health expense without changing Cash Wallet; voiding direct spend atomically restores Piggy Bank balance & clears Expense)
+- `addExpenseScreen_paidByFriendUiFlow_hidesAccountPickerAndClosesOnSave` — **PASSED** (Tapping `Paid by Friend` hides `Source Account / Wallet`, shows `Friend who paid *`, records LKR 1,500 for Kasun without deducting Cash Wallet, and auto-closes cleanly)
+- `savingsGoalsAndHomeScreen_separateSavingsExcludedFromAccounts_andWithdrawIncreasesCash` — **PASSED** (`HomeScreen` displays Total Available Liquid as LKR 10,000.00—never LKR 15,000.00—while showing Separate Savings LKR 5,000.00 in its own dedicated banner)
+- `savingsGoalsScreen_withdrawToCashWalletUiFlow_increasesCashBalance` — **PASSED** (`SavingsGoalsScreen` `Withdraw / Use` -> `Move to Cash / Bank` withdraws LKR 3,000 into Cash Wallet, increasing Cash Wallet from LKR 10,000 to LKR 13,000 and reducing Separate Savings from LKR 5,000 to LKR 2,000)
+- `chronologicalBalanceCheck_ignoresEarlierPreExistingDip_andHandlesSameDayOrdering_whileBlockingRealOverdraft` — **PASSED** (Pre-existing Dec 29 `-250` dip + Dec 30 14:30 income +10,000 does NOT falsely block Dec 30 date-only noon LKR 2,000 savings deposit, while genuine Dec 26 overdraft and Dec 28 dip-worsening debit are strictly blocked)
+
+### `DateSelectionAndThemeTest` (9 tests — Phases 14 & 15, including KOKO 3M/6M/Ongoing UI & ledger tests)
 - `section19_requiredHistoricalFinancialScenario_producesExactBalancesReportsAndExports` — **PASSED** (Opening LKR 5,000 Dec 22 + Salary LKR 65,000 Dec 22 − Food LKR 500 Dec 23 − Transport LKR 200 Dec 24 − Card Payment LKR 3,500 Dec 26 − Existing KOKO Repayment LKR 6,000 Dec 28, entered Dec 29 -> Final balance `LKR 59,800`, Earned income `LKR 65,000`, External outflow `LKR 10,200`, Ordinary expenses `LKR 4,200`, Dec 29 daily report `0` income/`0` expense, CSV/PDF/XLSX exports exact effective dates with zero invented times)
 - `section20_editExistingOrdinaryAndLinkedTransactionDates_updatesReportsWithoutDuplicateDeduction` — **PASSED** (Editing ordinary expense Dec 24 -> Dec 22 and linked KOKO installment repayment Dec 27 -> Dec 25 refreshes daily reports and `paidAtMillis` without duplicate deductions or changing scheduled due date Dec 28)
 - `section20_futureCompletedDatesRejected_andPredatingOpeningBalanceHandledCleanly` — **PASSED** (Future opening balances/expenses/income rejected, future scheduled bills allowed, predating blocked with opening-date explanation and unblocked cleanly after adjusting opening balance date)
@@ -130,6 +139,20 @@ Last Executed: 2026-12-29
 - `:app:assembleDebug`: **PASSED**
 - Updated Debug APK: `D:\A +\Shehan\Coding\Shehan_Tools\Walletora\app\build\outputs\apk\debug\app-debug.apk` (88,451,700 bytes / 84.35 MB, 2026-12-29 19:30:33)
 - Live In-Place Device Verification (Phase 14): Deployed in-place to Samsung SM-G990B2 (`RZCW91WH9BX`, Android 16 / API 36) without uninstall or DB reset; verified clean SQLCipher DB keying (`Database keying operation returned:0`), preserved user accounts (`Cash Wallet`, `Bank of Ceylon (BOC) — Main Account`) & `Hide balances` preference, live `Settings & Security -> Appearance` Light Mode instant switch (including dark status bar icons) + System Default restore, and live `Add Income -> Income Date` card (`Today` / `Yesterday` / `Choose Date`) + Electric Indigo Calendar `DatePickerDialog` with future dates disabled.
+- Live In-Place Device Verification (Phase 17 — Final A-to-Z App Check): Permanently installed via `adb install -r` (`lastUpdateTime=2026-12-30 13:17:40`, `firstInstallTime=2026-12-29 14:07:43` preserved) on Samsung SM-G990B2 (`RZCW91WH9BX`, Android 16 / API 36). Verified live inside isolated Practice Mode:
+  - Fingerprint lock on process restart + clean physical unlock (fingerprint-only prompt, zero PIN/pattern/face fallback).
+  - Home Safe-to-Spend breakdown sheet (7d/14d/30d/60d + Back close) & Separate Savings Home card.
+  - Add Bank form keyboard-first Back dismissal -> `"Discard changes?"` -> `Keep Editing` preserves draft -> `Discard Changes` closes cleanly.
+  - Payments & Transfers hub (all routes & Back return).
+  - Personal Loans & Debts: `Friend Paid My Expense` (`Nimal`, LKR 800) auto-close + `Record Payment` auto-close & full settlement.
+  - Separate Savings (`Kataya`): Create Plan auto-close, `+ Save Money` (LKR 2,000 from Cash Wallet — confirming chronological balance fix!) auto-close, `Withdraw / Use -> Move to Cash / Bank` (LKR 1,000 increasing Cash Wallet without fake income) auto-close, `Withdraw / Use -> Spend Directly` (LKR 1,500 leaving Bank & Cash untouched) auto-close.
+  - Recurring Bills: `+ Add Bill` (`SLTFiber`, LKR 3,500) auto-close + `Confirm Paid` auto-close & next-month roll (`Due 30 Jan 2027`).
+  - KOKO & Installments: `Edit Unequal Schedule` save & auto-close.
+  - Reports & Budgets: `Create Budget` (`Monthly Overall`, LKR 25,000) auto-close & live progress calculation.
+  - Transaction Detail -> `Edit Transaction Date & Notes` (`Yesterday`) -> `Save Changes` auto-close & chronological re-sort with zero duplicate deduction.
+  - Settings & Security -> `About Walletora` dialog opens & `Close` dismisses cleanly.
+  - Practice Mode `Exit` -> returned cleanly to untouched Personal Workspace (`LKR 39,333.33` = `BOC Main LKR 35,333.33` + `Cash Wallet LKR 4,000.00`).
+  - Logcat verified: **0 crashes, 0 uncaught exceptions**.
 - Note on `:app:connectedDebugAndroidTest`: Intentionally NOT re-run against the user's connected phone because `WalletoraInstrumentedTest` invokes `resetAllFinancialData()`, which would violate the strict requirement not to reset the user's existing database.
 
 ## 4. Recommended Manual Hand Checks on Physical Devices
