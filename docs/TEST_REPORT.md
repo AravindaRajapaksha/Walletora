@@ -1,9 +1,17 @@
 # Walletora — Test Report
 
-Last Executed: 2026-12-30
+Last Executed: 2026-12-31
 
 ## 1. Automated Unit, Robolectric Integration, Migration & Compose UI Tests (`:app:testDebugUnitTest`)
-**Result: PASSED (77 tests executed, 0 failed, 0 skipped)**
+**Result: PASSED (83 tests executed, 0 failed, 0 skipped)**
+
+### `DataManagementAndPracticeModeTest` — Phase 18 Additions (6 new tests; 20 total PASSED)
+- `testM_clearAccountData_worksForBankAndDefaultCashWallet_andPreservesDoubleEntry` — **PASSED** (Clears Bank account with expense + ATM transfer and Default Cash Wallet; both reset cleanly to `0.00`, accounts remain active, both sides of transfers removed, double-entry zero-sum preserved)
+- `testN_deleteTransactionPermanently_cleansJournalAndRestoresLoanKokoAndBalances` — **PASSED** (Permanently deletes expense, friend-paid expense, and KOKO installment payment; zero ghost rows left, friend loan removed, KOKO schedule restored to `UPCOMING`, bank balance restored, double-entry balanced)
+- `testO_clearAllTransactionHistory_wipesHistoryWhilePreservingAccountsAndCards` — **PASSED** (Clears all headers & postings while keeping Bank account, linked Debit Card, and Categories intact with balance `0.00`)
+- `testP_deleteAccountWithLinkedDependencies_succeedsWhenExplicitlyApprovedAndKeepsLedgerBalanced` — **PASSED** (Blocked without explicit cascade approval; succeeds atomically with `allowCascadeLinkedDependencies = true`, unlinking recurring bill and preserving remaining Bank B balance & double-entry invariant)
+- `testUi_clearAccountDataAndClearHistoryDialogs_requireExactConfirmationAndApproval` — **PASSED** (`ClearAccountDataConfirmationDialog` blocks wrong case, requires uppercase `CLEAR`, and shows final `Approve Clear Account Data?` dialog)
+- `testUi_clearAllHistoryDialog_requiresExactDELETE_andShowsFinalApproval` — **PASSED** (`ClearAllHistoryConfirmationDialog` blocks wrong case, requires uppercase `DELETE`, and shows final `Approve Clear All History?` dialog)
 
 ### `FriendPaidAndSeparateSavingsTest` (7 ledger + Compose UI tests — Phases 16 & 17)
 - `friendPaidExpense_singleAndRunningTab_recognizesExpenseWithoutTouchingCashAndRepaysCleanly` — **PASSED** (Kasun pays LKR 1,500 Lunch + LKR 500 Bus merged into Kasun's running open balance -> Cash Wallet untouched at LKR 10,000, Expense Report = LKR 2,000, Loan Payable = LKR 2,000; repaying LKR 2,000 deducts Cash to LKR 8,000, settles loan, zero duplicate expense; voiding repaid expense safely blocked; double-entry zero-sum verified)
@@ -153,6 +161,13 @@ Last Executed: 2026-12-30
   - Settings & Security -> `About Walletora` dialog opens & `Close` dismisses cleanly.
   - Practice Mode `Exit` -> returned cleanly to untouched Personal Workspace (`LKR 39,333.33` = `BOC Main LKR 35,333.33` + `Cash Wallet LKR 4,000.00`).
   - Logcat verified: **0 crashes, 0 uncaught exceptions**.
+- Live In-Place Device Verification (Phase 18 — Per-Account Clear, Permanent History Delete & Cascade Account Delete with Fingerprint): Permanently installed via `adb install -r` (`lastUpdateTime=2026-12-31 13:24:39`, `firstInstallTime=2026-12-29 14:07:43` preserved) on Samsung SM-G990B2 (`RZCW91WH9BX`, Android 16 / API 36). Verified live inside isolated Practice Mode:
+  - **Delete Transaction Permanently (`SLTFiber`):** Opened Transaction Detail → tapped `Delete Permanently` → verified Confirmation Dialog (`Approve & Delete`) → triggered native Android `BiometricPrompt` (`Confirm Permanent Delete`) → tested `Cancel` and verified transaction remained 100% intact.
+  - **Clear Account Data (`Cash Wallet`):** Opened Default Cash Wallet → `⋮` menu (`Clear Account Data`) & `Clear Data` header action → typed `CLEAR` → tapped `Clear Account Data` → `Approve Clear Account Data?` → physical fingerprint touch on `Confirm Clear Account Data` → **auto-closed**, Cash Wallet reset cleanly `LKR 4,950.00 → LKR 0.00`, `Account History (0)`, linked ATM withdrawal removed on both sides (`BOC MainSavings` restored `96,500 → 106,500`), and pending bill restored cleanly.
+  - **Clear All Transaction History:** Verified red TopAppBar `Clear all transaction history` icon in `Transaction History` AND `Clear All Transaction History` row in `Settings → Data Management` → typed `DELETE` → `Approve Clear All History?` → native Android `BiometricPrompt` (`Confirm Clear Transaction History`) + `Cancel` guard verified.
+  - **Cascade Delete Account with Linked KOKO Plans (`BOC MainSavings`):** Opened `MainSavings` → `⋮` → `Delete Account` → verified 4 transactions, 1 linked card, 2 linked KOKO plans displayed → enabled `"Approve removing linked transfers & unlinking related records"` → typed `DELETE` → `Approve Permanent Account Deletion?` → physical fingerprint touch on `Confirm Permanent Account Deletion` → **deleted permanently & auto-closed to Accounts screen (`No bank accounts yet`, `LKR 0.00`)**; verified both KOKO plans (`LKR 22,000.00`) remained healthy without crashes.
+  - **Practice Mode Exit & Real Personal Data Preservation:** Tapped `Exit` → `Exit to Personal` → returned cleanly to 100% untouched Personal Workspace (`LKR 39,333.33` = `BOC Main LKR 35,333.33` + `Cash Wallet LKR 4,000.00`).
+  - **Logcat Health:** `adb logcat -d --pid=<Walletora> *:E` returned **0 errors / 0 crashes**.
 - Note on `:app:connectedDebugAndroidTest`: Intentionally NOT re-run against the user's connected phone because `WalletoraInstrumentedTest` invokes `resetAllFinancialData()`, which would violate the strict requirement not to reset the user's existing database.
 
 ## 4. Recommended Manual Hand Checks on Physical Devices

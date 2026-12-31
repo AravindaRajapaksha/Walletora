@@ -519,6 +519,8 @@ fun DeleteAccountConfirmationDialog(
     var impact by remember { mutableStateOf<AccountDeletionImpact?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var confirmText by rememberSaveable(accountId, "del_confirm") { mutableStateOf("") }
+    var approveCascadeLinked by rememberSaveable(accountId, "del_cascade_linked") { mutableStateOf(false) }
+    var showFinalApprove by rememberSaveable(accountId, "del_final_approve") { mutableStateOf(false) }
     var formSaved by rememberSaveable(accountId, "del_saved") { mutableStateOf(false) }
 
     LaunchedEffect(accountId) {
@@ -530,16 +532,20 @@ fun DeleteAccountConfirmationDialog(
 
     val closeOnce = rememberOneShotClose(onDismiss)
     val deletedOnce = rememberOneShotClose(onDeleted)
-    val canDelete = impact?.canSafelyDeletePermanently == true
+    val isProtectedSystemOrDefault = impact?.let { it.account.isSystem || it.account.isDefaultCashWallet } == true
+    val hasLinkedBlockers = impact != null && !impact!!.canSafelyDeletePermanently && !isProtectedSystemOrDefault
+    val canProceedWithDelete = impact != null && !isProtectedSystemOrDefault && (
+        impact!!.canSafelyDeletePermanently || approveCascadeLinked
+    )
     val typedValid = confirmText.trim() == "DELETE"
 
     WalletoraFullScreenFormDialog(
         title = "Delete account?",
         subtitle = impact?.account?.nickname ?: "Review dependencies",
-        primaryActionLabel = if (canDelete) "Delete Account Permanently" else "Deletion Blocked",
-        primaryActionEnabled = canDelete && typedValid && !state.isSaving,
+        primaryActionLabel = if (isProtectedSystemOrDefault) "Cannot Delete Default Wallet" else "Delete Account Permanently",
+        primaryActionEnabled = canProceedWithDelete && typedValid && !state.isSaving,
         isSaving = state.isSaving,
-        hasUnsavedChanges = confirmText.isNotEmpty(),
+        hasUnsavedChanges = confirmText.isNotEmpty() || approveCascadeLinked,
         formSaved = formSaved,
         isDestructivePrimary = true,
         secondaryActionLabel = if (impact != null && !impact!!.account.isDefaultCashWallet && !impact!!.account.isArchived) {
@@ -553,27 +559,13 @@ fun DeleteAccountConfirmationDialog(
         } else null,
         onDismissConfirmed = closeOnce,
         onPrimaryAction = {
-            val target = impact ?: return@WalletoraFullScreenFormDialog
-            if (!target.canSafelyDeletePermanently || confirmText.trim() != "DELETE") return@WalletoraFullScreenFormDialog
-            viewModel.verifySensitiveAction(
-                activity = activity,
-                title = "Confirm Permanent Account Deletion",
-                subtitle = "Verify fingerprint to permanently delete ${target.account.nickname}",
-                onApproved = {
-                    viewModel.deleteAccountPermanently(
-                        accountId = target.account.id,
-                        allowCascadeOwnTransactions = target.requiresCascadeConfirmation,
-                        onSuccess = {
-                            formSaved = true
-                            deletedOnce()
-                        },
-                    )
-                },
-            )
+            if (canProceedWithDelete && typedValid) {
+                showFinalApprove = true
+            }
         },
     ) {
         if (loadError != null) {
-            WalletoraCard(containerColor = semantic.expenseContainer) {
+            WalletoraCard(modifier = Modifier.fillMaxWidth(), containerColor = semantic.expenseContainer) {
                 Text(loadError!!, color = semantic.expense, style = MaterialTheme.typography.bodyMedium)
             }
             return@WalletoraFullScreenFormDialog
@@ -588,11 +580,11 @@ fun DeleteAccountConfirmationDialog(
         }
 
         // Clear Archive vs Delete explanation
-        WalletoraCard(containerColor = MaterialTheme.colorScheme.surfaceVariant) {
+        WalletoraCard(modifier = Modifier.fillMaxWidth(), containerColor = MaterialTheme.colorScheme.surfaceVariant) {
             Text("Archive vs Delete", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             Text(
-                "• Archive Account: Hide an account from active usage while preserving historical financial records.\n• Delete Account: Permanently remove the account where financially safe.",
+                "• Archive Account: Hide an account from active usage while preserving historical financial records.\n• Delete Account: Permanently remove the account and its associated records after approval & fingerprint verification.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -600,6 +592,7 @@ fun DeleteAccountConfirmationDialog(
 
         // Warning header
         WalletoraCard(
+            modifier = Modifier.fillMaxWidth(),
             containerColor = semantic.expenseContainer,
             borderColor = semantic.expense.copy(alpha = 0.4f),
         ) {
@@ -607,7 +600,7 @@ fun DeleteAccountConfirmationDialog(
                 Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = semantic.expense)
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        "This action may permanently remove financial records associated with this account.",
+                        "This action permanently removes this account and its associated financial records.",
                         style = MaterialTheme.typography.titleSmall,
                         color = semantic.expense,
                     )
@@ -621,7 +614,7 @@ fun DeleteAccountConfirmationDialog(
         }
 
         // Dependency breakdown card
-        WalletoraCard {
+        WalletoraCard(modifier = Modifier.fillMaxWidth()) {
             Text("Affected Financial Records", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(8.dp))
             ImpactRow("Current Recorded Balance", Money.format(dep.currentBalanceMinor, currency))
@@ -635,29 +628,71 @@ fun DeleteAccountConfirmationDialog(
             ImpactRow("Encrypted Receipt Attachments", "${dep.attachmentCount}")
         }
 
-        if (!dep.canSafelyDeletePermanently) {
+        if (isProtectedSystemOrDefault) {
             WalletoraCard(
+                modifier = Modifier.fillMaxWidth(),
                 containerColor = semantic.warningContainer,
                 borderColor = semantic.warning.copy(alpha = 0.45f),
             ) {
                 Text(
-                    "Permanent Deletion Is Blocked for Ledger Safety",
+                    "Default Cash Wallet Cannot Be Removed",
                     style = MaterialTheme.typography.titleSmall,
                     color = semantic.warning,
                 )
                 Spacer(Modifier.height(6.dp))
-                dep.blockingReasons.forEach { reason ->
-                    Text(
-                        "• $reason",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = semantic.warning,
-                    )
-                    Spacer(Modifier.height(4.dp))
-                }
+                Text(
+                    "Walletora requires an active default Cash Wallet. Use 'Clear Account Data' in the account menu to erase all Cash Wallet history and reset its balance to 0.00.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.warning,
+                )
             }
         } else {
-            if (dep.cascadeSummaryItems.isNotEmpty()) {
-                WalletoraCard(borderColor = semantic.expense.copy(alpha = 0.35f)) {
+            if (hasLinkedBlockers) {
+                WalletoraCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    containerColor = semantic.warningContainer,
+                    borderColor = semantic.warning.copy(alpha = 0.45f),
+                ) {
+                    Text(
+                        "Linked Financial Records Detected",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = semantic.warning,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    dep.blockingReasons.forEach { reason ->
+                        Text(
+                            "• $reason",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = semantic.warning,
+                        )
+                        Spacer(Modifier.height(4.dp))
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                            Text(
+                                "Approve removing linked transfers & unlinking related records",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = semantic.warning,
+                            )
+                            Text(
+                                "Both sides of linked transfers are removed atomically and related KOKO, loan, bill, or savings balances are recalculated cleanly.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Switch(
+                            checked = approveCascadeLinked,
+                            onCheckedChange = { approveCascadeLinked = it },
+                        )
+                    }
+                }
+            } else if (dep.cascadeSummaryItems.isNotEmpty()) {
+                WalletoraCard(modifier = Modifier.fillMaxWidth(), borderColor = semantic.expense.copy(alpha = 0.35f)) {
                     Text("Records to be Permanently Removed Atomically", style = MaterialTheme.typography.titleSmall, color = semantic.expense)
                     Spacer(Modifier.height(6.dp))
                     dep.cascadeSummaryItems.forEach { line ->
@@ -672,31 +707,276 @@ fun DeleteAccountConfirmationDialog(
                 }
             }
 
-            WalletoraCard {
-                Text(
-                    "Type DELETE in capital letters to enable permanent deletion.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.Medium,
-                )
-                Spacer(Modifier.height(8.dp))
-                WalletoraTextField(
-                    value = confirmText,
-                    onValueChange = { confirmText = it },
-                    label = "Type DELETE to confirm",
-                    capitalization = KeyboardCapitalization.Characters,
-                    errorMessage = if (confirmText.isNotBlank() && !typedValid) "Enter exact word DELETE in uppercase" else null,
-                    imeAction = ImeAction.Done,
-                )
-                if (state.lockState.protectionActive) {
-                    Spacer(Modifier.height(8.dp))
+            if (canProceedWithDelete) {
+                WalletoraCard(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        "Fresh fingerprint verification will be required after tapping Delete Account Permanently.",
+                        "Type DELETE in capital letters to enable permanent deletion.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Medium,
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    WalletoraTextField(
+                        value = confirmText,
+                        onValueChange = { confirmText = it },
+                        label = "Type DELETE to confirm",
+                        capitalization = KeyboardCapitalization.Characters,
+                        errorMessage = if (confirmText.isNotBlank() && !typedValid) "Enter exact word DELETE in uppercase" else null,
+                        imeAction = ImeAction.Done,
+                    )
+                    if (state.lockState.protectionActive) {
+                        Spacer(Modifier.height(8.dp))
+                        Text(
+                            "Fresh fingerprint verification will be required after your final approval.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showFinalApprove && impact != null) {
+        val target = impact!!
+        AlertDialog(
+            onDismissRequest = { showFinalApprove = false },
+            title = { Text("Approve Permanent Account Deletion?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Permanently delete '${target.account.nickname}' (${target.totalTransactionCount} transaction(s), ${target.linkedCardCount} card(s))? This cannot be undone."
+                    )
+                    if (state.lockState.protectionActive) {
+                        Text(
+                            "You will be asked to verify your fingerprint immediately after approving.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        showFinalApprove = false
+                        viewModel.verifySensitiveAction(
+                            activity = activity,
+                            title = "Confirm Permanent Account Deletion",
+                            subtitle = "Verify fingerprint to permanently delete ${target.account.nickname}",
+                            onApproved = {
+                                viewModel.deleteAccountPermanently(
+                                    accountId = target.account.id,
+                                    allowCascadeOwnTransactions = true,
+                                    allowCascadeLinkedDependencies = approveCascadeLinked,
+                                    onSuccess = {
+                                        formSaved = true
+                                        deletedOnce()
+                                    },
+                                )
+                            },
+                        )
+                    },
+                ) { Text("Approve & Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinalApprove = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
+/**
+ * Full-screen confirmation workflow to clear ALL transaction history & data for ANY account
+ * (Bank Accounts, Cash Wallet, Digital Wallets, Credit Cards) while keeping the account itself
+ * active at LKR 0.00.
+ * Requires explicit typed `CLEAR` confirmation + final approval dialog + fresh fingerprint auth.
+ */
+@Composable
+fun ClearAccountDataConfirmationDialog(
+    accountId: String,
+    state: WalletoraUiState,
+    viewModel: WalletoraViewModel,
+    onDismiss: () -> Unit,
+    onCleared: () -> Unit,
+) {
+    val currency = state.prefs.currency
+    val semantic = WalletoraThemeTokens.semantic
+    val activity = LocalContext.current.findFragmentActivity()
+
+    var impact by remember { mutableStateOf<AccountDeletionImpact?>(null) }
+    var loadError by remember { mutableStateOf<String?>(null) }
+    var confirmText by rememberSaveable(accountId, "clear_acc_confirm") { mutableStateOf("") }
+    var showFinalApprove by rememberSaveable(accountId, "clear_acc_final") { mutableStateOf(false) }
+    var formSaved by rememberSaveable(accountId, "clear_acc_saved") { mutableStateOf(false) }
+
+    LaunchedEffect(accountId) {
+        when (val res = viewModel.inspectAccountDeletionImpact(accountId)) {
+            is LedgerResult.Success -> impact = res.data
+            is LedgerResult.ValidationError -> loadError = res.message
+        }
+    }
+
+    val closeOnce = rememberOneShotClose(onDismiss)
+    val clearedOnce = rememberOneShotClose(onCleared)
+    val typedValid = confirmText.trim() == "CLEAR"
+
+    WalletoraFullScreenFormDialog(
+        title = "Clear Account Data?",
+        subtitle = impact?.account?.nickname ?: "Review account records",
+        primaryActionLabel = "Clear Account Data",
+        primaryActionEnabled = impact != null && typedValid && !state.isSaving,
+        isSaving = state.isSaving,
+        hasUnsavedChanges = confirmText.isNotEmpty(),
+        formSaved = formSaved,
+        isDestructivePrimary = true,
+        onDismissConfirmed = closeOnce,
+        onPrimaryAction = {
+            if (impact != null && typedValid) {
+                showFinalApprove = true
+            }
+        },
+    ) {
+        if (loadError != null) {
+            WalletoraCard(modifier = Modifier.fillMaxWidth(), containerColor = semantic.expenseContainer) {
+                Text(loadError!!, color = semantic.expense, style = MaterialTheme.typography.bodyMedium)
+            }
+            return@WalletoraFullScreenFormDialog
+        }
+
+        val dep = impact
+        if (dep == null) {
+            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator()
+            }
+            return@WalletoraFullScreenFormDialog
+        }
+
+        WalletoraCard(
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = semantic.expenseContainer,
+            borderColor = semantic.expense.copy(alpha = 0.4f),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = semantic.expense)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "Permanently erase all transaction history for ${dep.account.nickname} and reset its balance to ${Money.format(0L, currency)}.",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = semantic.expense,
+                    )
+                    Text(
+                        "The account itself and any linked cards remain active and ready for fresh entries.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary,
+                        color = semantic.expense,
                     )
                 }
             }
         }
+
+        WalletoraCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Records to Be Cleared", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            ImpactRow("Current Recorded Balance", Money.format(dep.currentBalanceMinor, currency))
+            ImpactRow("New Balance After Clear", Money.format(0L, currency), valueColor = MaterialTheme.colorScheme.primary, bold = true)
+            ImpactRow("Transactions to Remove", "${dep.totalTransactionCount}")
+            ImpactRow("Linked Transfers Affected", "${dep.linkedTransferCount}", valueColor = if (dep.linkedTransferCount > 0) semantic.warning else null)
+            ImpactRow("Encrypted Receipts to Remove", "${dep.attachmentCount}")
+            if (dep.linkedTransferCount > 0) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Note: Both sides of ${dep.linkedTransferCount} linked transfer(s) will be removed atomically so your other accounts stay accurately balanced.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = semantic.warning,
+                )
+            }
+            if (dep.linkedInstallmentPlanCount > 0 || dep.linkedLoanCount > 0 || dep.linkedRecurringBillCount > 0 || dep.linkedSavingsGoalCount > 0) {
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Related KOKO, loan, bill, or savings payment statuses tied to removed transactions will be recalculated cleanly.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        WalletoraCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Type CLEAR in capital letters below to approve wiping this account's history.",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(8.dp))
+            WalletoraTextField(
+                value = confirmText,
+                onValueChange = { confirmText = it },
+                label = "Type CLEAR to confirm",
+                capitalization = KeyboardCapitalization.Characters,
+                errorMessage = if (confirmText.isNotBlank() && !typedValid) "Enter exact word CLEAR in uppercase" else null,
+                imeAction = ImeAction.Done,
+            )
+            if (state.lockState.protectionActive) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Fresh fingerprint verification will be required after your final approval.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+
+    if (showFinalApprove && impact != null) {
+        val target = impact!!
+        AlertDialog(
+            onDismissRequest = { showFinalApprove = false },
+            title = { Text("Approve Clear Account Data?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Erase ${target.totalTransactionCount} transaction(s) from '${target.account.nickname}' and reset its balance to ${Money.format(0L, currency)}? This cannot be undone."
+                    )
+                    if (state.lockState.protectionActive) {
+                        Text(
+                            "Touch your fingerprint sensor when prompted to authorize this action.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        showFinalApprove = false
+                        viewModel.verifySensitiveAction(
+                            activity = activity,
+                            title = "Confirm Clear Account Data",
+                            subtitle = "Verify fingerprint to permanently clear ${target.account.nickname}",
+                            onApproved = {
+                                viewModel.clearAccountData(
+                                    accountId = target.account.id,
+                                    onSuccess = {
+                                        formSaved = true
+                                        clearedOnce()
+                                    },
+                                )
+                            },
+                        )
+                    },
+                ) { Text("Approve & Clear") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinalApprove = false }) { Text("Cancel") }
+            },
+        )
     }
 }
 

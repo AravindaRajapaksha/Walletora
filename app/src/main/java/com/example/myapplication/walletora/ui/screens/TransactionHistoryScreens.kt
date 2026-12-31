@@ -58,6 +58,7 @@ fun TransactionHistoryScreen(
     state: WalletoraUiState,
     onBack: () -> Unit,
     onOpenDetail: (String) -> Unit,
+    viewModel: WalletoraViewModel? = null,
 ) {
     var searchQuery by rememberSaveable { mutableStateOf("") }
     var selectedAccountId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -68,7 +69,9 @@ fun TransactionHistoryScreen(
     var maxAmountInput by rememberSaveable { mutableStateOf("") }
     var sortOptionName by rememberSaveable { mutableStateOf(HistorySortOption.NEWEST.name) }
     var showFilterSheet by rememberSaveable { mutableStateOf(false) }
+    var showClearAllHistoryDialog by rememberSaveable { mutableStateOf(false) }
 
+    val semantic = WalletoraThemeTokens.semantic
     val selectedMethod = selectedMethodName?.let { runCatching { PaymentMethod.valueOf(it) }.getOrNull() }
     val selectedType = selectedTypeName?.let { runCatching { TransactionType.valueOf(it) }.getOrNull() }
     val sortOption = runCatching { HistorySortOption.valueOf(sortOptionName) }.getOrDefault(HistorySortOption.NEWEST)
@@ -126,6 +129,15 @@ fun TransactionHistoryScreen(
                 subtitle = "${filtered.size} transaction${if (filtered.size == 1) "" else "s"}",
                 onBack = onBack,
                 actions = {
+                    if (viewModel != null && state.visibleTransactions.isNotEmpty()) {
+                        IconButton(onClick = { showClearAllHistoryDialog = true }) {
+                            Icon(
+                                Icons.Rounded.DeleteSweep,
+                                contentDescription = "Clear all transaction history",
+                                tint = semantic.expense,
+                            )
+                        }
+                    }
                     IconButton(onClick = { showFilterSheet = true }) {
                         BadgedBox(badge = { if (activeFilterCount > 0) Badge { Text("$activeFilterCount") } }) {
                             Icon(Icons.Rounded.FilterList, contentDescription = "Filter transactions")
@@ -328,6 +340,14 @@ fun TransactionHistoryScreen(
             }
         }
     }
+    if (showClearAllHistoryDialog && viewModel != null) {
+        ClearAllHistoryConfirmationDialog(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { showClearAllHistoryDialog = false },
+            onCleared = { showClearAllHistoryDialog = false },
+        )
+    }
 }
 
 @Composable
@@ -340,7 +360,9 @@ fun TransactionDetailScreen(
 ) {
     val tx = state.visibleTransactions.find { it.header.id == txId }
     val context = LocalContext.current
+    val activity = context.findFragmentActivity()
     var showVoidConfirm by rememberSaveable { mutableStateOf(false) }
+    var showDeletePermanentlyConfirm by rememberSaveable { mutableStateOf(false) }
     var showEditDialog by rememberSaveable { mutableStateOf(false) }
     var showPostingsAudit by rememberSaveable { mutableStateOf(false) }
     var previewAttachment by remember { mutableStateOf<AttachmentEntity?>(null) }
@@ -602,8 +624,75 @@ fun TransactionDetailScreen(
                     Text("Void / Reverse Transaction")
                 }
             }
+            Button(
+                onClick = { showDeletePermanentlyConfirm = true },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = semantic.expenseContainer,
+                    contentColor = semantic.expense,
+                ),
+                shape = RoundedCornerShape(WalletoraRadius.input),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Rounded.DeleteForever, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Delete Permanently")
+            }
             Spacer(Modifier.height(16.dp))
         }
+    }
+
+    if (showDeletePermanentlyConfirm) {
+        val txTitle = tx.header.merchantOrRecipient?.takeIf { it.isNotBlank() }
+            ?: tx.header.transactionType.displayName
+        AlertDialog(
+            onDismissRequest = { showDeletePermanentlyConfirm = false },
+            properties = DialogProperties(dismissOnClickOutside = false),
+            title = { Text("Delete transaction permanently?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Permanently delete '$txTitle' (${Money.format(tx.header.displayAmountMinor, state.prefs.currency)}) recorded on ${formatDateMillis(tx.header.occurredAtMillis, state.prefs.dateFormat)}?"
+                    )
+                    Text(
+                        "Both sides of the double-entry journal, any attached receipt, and linked account/loan/KOKO/bill/savings totals will be updated atomically. This cannot be undone.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.lockState.protectionActive) {
+                        Text(
+                            "Fingerprint verification will be requested after you approve.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        showDeletePermanentlyConfirm = false
+                        viewModel.verifySensitiveAction(
+                            activity = activity,
+                            title = "Confirm Permanent Delete",
+                            subtitle = "Verify fingerprint to permanently delete '$txTitle'",
+                            onApproved = {
+                                viewModel.deleteTransactionPermanently(
+                                    transactionId = txId,
+                                    onSuccess = { onBack() },
+                                )
+                            },
+                        )
+                    },
+                ) { Text("Approve & Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeletePermanentlyConfirm = false }) { Text("Cancel") }
+            },
+        )
     }
 
     if (showVoidConfirm) {

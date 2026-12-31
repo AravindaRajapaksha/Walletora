@@ -427,6 +427,7 @@ private fun WalletoraAuthenticatedContent(
                     state = state,
                     onBack = { navController.popBackStack() },
                     onOpenDetail = { txId -> navController.navigate(WalletoraRoutes.transactionDetail(txId)) },
+                    viewModel = viewModel,
                 )
             }
 

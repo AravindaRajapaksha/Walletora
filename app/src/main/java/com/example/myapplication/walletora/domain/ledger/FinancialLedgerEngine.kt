@@ -121,6 +121,25 @@ data class AccountDeletionSummary(
     val deletedAttachments: List<AttachmentEntity>,
 )
 
+data class AccountClearSummary(
+    val accountId: String,
+    val accountNickname: String,
+    val clearedTransactionCount: Int,
+    val clearedTransferCount: Int,
+    val deletedAttachments: List<AttachmentEntity>,
+)
+
+data class TransactionDeletionSummary(
+    val transactionId: String,
+    val label: String,
+    val deletedAttachments: List<AttachmentEntity>,
+)
+
+data class HistoryClearSummary(
+    val clearedTransactionCount: Int,
+    val deletedAttachments: List<AttachmentEntity>,
+)
+
 object BalanceAdjustmentReasons {
     val presets: List<String> = listOf(
         "Balance correction",
@@ -3612,31 +3631,42 @@ class FinancialLedgerEngine(
     }
 
     /**
-     * Permanently deletes an account atomically ONLY when financially safe:
-     * - Never deletes system accounts or the default Cash Wallet.
-     * - Strictly blocks deletion whenever cross-account transfers, loans, KOKO/installment plans,
-     *   recurring bills, or linked savings goals reference the account (preserving every double-entry
-     *   invariant and preventing orphaned records or wrong balances on other accounts).
-     * - For empty/opening-only accounts or accounts with standalone own-account entries only (when
-     *   [allowCascadeOwnTransactions] is explicitly true), deletes BOTH sides of every affected
-     *   balanced journal entry, linked cards, attachment metadata, and clears template references
-     *   atomically inside a single Room transaction.
+     * Permanently deletes an account atomically:
+     * - Never deletes system accounts or the default Cash Wallet (use [clearAccountData] for the
+     *   default Cash Wallet to wipe its history & reset its balance to 0.00).
+     * - By default ([allowCascadeLinkedDependencies] = false), strictly blocks deletion whenever
+     *   cross-account transfers, loans, KOKO/installment plans, recurring bills, or linked savings
+     *   goals reference the account.
+     * - When the user explicitly acknowledges all linked dependencies ([allowCascadeLinkedDependencies] = true)
+     *   after typed confirmation and fresh fingerprint verification, atomically unlinks dependent
+     *   module preferences, deletes BOTH sides of every affected balanced journal entry, recomputes
+     *   affected loan/KOKO/bill/savings statuses cleanly, removes linked cards & attachments, and
+     *   deletes the account inside one single Room transaction.
      */
     suspend fun deleteAccountSafely(
         accountId: String,
         allowCascadeOwnTransactions: Boolean = false,
+        allowCascadeLinkedDependencies: Boolean = false,
     ): LedgerResult<AccountDeletionSummary> {
         return database.withTransaction {
             val account = coreDao.getAccountById(accountId)
                 ?: return@withTransaction LedgerResult.ValidationError("Account not found")
+            if (account.isSystem) {
+                return@withTransaction LedgerResult.ValidationError("System ledger accounts cannot be deleted.")
+            }
+            if (account.isDefaultCashWallet) {
+                return@withTransaction LedgerResult.ValidationError(
+                    "The default Cash Wallet cannot be deleted because Walletora requires an active cash wallet. Use Clear Account Data to reset its history and balance to 0.00."
+                )
+            }
             val impact = computeAccountDeletionImpactInternal(account)
-            if (!impact.canSafelyDeletePermanently) {
+            if (!impact.canSafelyDeletePermanently && !allowCascadeLinkedDependencies) {
                 return@withTransaction LedgerResult.ValidationError(
                     impact.blockingReasons.firstOrNull()
                         ?: "This account cannot be permanently deleted because other financial records depend on it. Archive it instead."
                 )
             }
-            if (impact.requiresCascadeConfirmation && !allowCascadeOwnTransactions) {
+            if (impact.requiresCascadeConfirmation && !allowCascadeOwnTransactions && !allowCascadeLinkedDependencies) {
                 return@withTransaction LedgerResult.ValidationError(
                     "Confirm removal of ${impact.nonOpeningTransactionCount} standalone transaction(s) associated with ${account.nickname}, or archive the account instead."
                 )
@@ -3644,27 +3674,16 @@ class FinancialLedgerEngine(
 
             val now = clockMillis()
             val allAccountTxs = ledgerDao.getAllTransactionsForAccountRaw(accountId)
-            val txIds = allAccountTxs.map { it.header.id }
+            val txIds = allAccountTxs.map { it.header.id }.toSet()
 
-            // Collect attachments tied to the transactions being removed so files can be deleted post-commit
-            val attachmentsToDelete = if (txIds.isNotEmpty()) {
-                txIds.chunked(200).flatMap { chunk -> coreDao.getAttachmentsForTransactions(chunk) }
-            } else {
-                emptyList()
-            }
-            if (attachmentsToDelete.isNotEmpty()) {
-                attachmentsToDelete.map { it.id }.chunked(200).forEach { chunk ->
-                    coreDao.deleteAttachmentsByIds(chunk)
-                }
-            }
+            // Atomically unlink & delete BOTH sides of every journal entry touching this account
+            val attachmentsToDelete = detachAndDeleteTransactionsAtomic(txIds, now)
 
-            // Delete BOTH sides of every balanced journal entry belonging solely to this account
-            if (txIds.isNotEmpty()) {
-                txIds.chunked(200).forEach { chunk ->
-                    ledgerDao.deletePostingsForTransactions(chunk)
-                    ledgerDao.deleteHeadersByIds(chunk)
-                }
-            }
+            // Unlink account references across obligations, savings, templates & cards
+            obligationDao.clearLoanPreferredAccount(accountId, now)
+            obligationDao.clearInstallmentPreferredAccount(accountId, now)
+            obligationDao.clearBillPreferredAccount(accountId, now)
+            obligationDao.clearSavingsGoalLinkedAccount(accountId, now)
 
             val cards = coreDao.getCardsForAccount(accountId)
             coreDao.deleteCardsForAccount(accountId)
@@ -3690,6 +3709,389 @@ class FinancialLedgerEngine(
                 )
             )
         }
+    }
+
+    /**
+     * Permanently clears all transaction history & data for ANY user account (including the
+     * default Cash Wallet, Bank Accounts, Digital Wallets, and Credit Cards) while keeping
+     * the account itself active at a 0.00 balance.
+     * Both sides of every affected double-entry journal entry are deleted atomically and all
+     * dependent loan/installment/bill/savings states are recalculated cleanly.
+     */
+    suspend fun clearAccountData(accountId: String): LedgerResult<AccountClearSummary> {
+        return database.withTransaction {
+            val account = coreDao.getAccountById(accountId)
+                ?: return@withTransaction LedgerResult.ValidationError("Account not found")
+            if (account.isSystem) {
+                return@withTransaction LedgerResult.ValidationError("System ledger accounts cannot be cleared directly.")
+            }
+
+            val now = clockMillis()
+            val impact = computeAccountDeletionImpactInternal(account)
+            val allAccountTxs = ledgerDao.getAllTransactionsForAccountRaw(accountId)
+            val txIds = allAccountTxs.map { it.header.id }.toSet()
+            val postedCount = allAccountTxs.count { it.header.status == TransactionStatus.POSTED }
+
+            val attachmentsToDelete = detachAndDeleteTransactionsAtomic(txIds, now)
+
+            coreDao.updateAccount(
+                account.copy(
+                    openingBalanceDateMillis = RecurrenceDateCalculator.localDateToStartOfDayMillis(
+                        RecurrenceDateCalculator.millisToLocalDate(now)
+                    ),
+                    updatedAtMillis = now,
+                )
+            )
+
+            logAudit(
+                entityType = "ACCOUNT",
+                entityId = accountId,
+                action = "ACCOUNT_DATA_CLEARED",
+                summary = "Cleared all data & history for ${account.nickname} ($postedCount posted entry/entries, ${impact.linkedTransferCount} linked transfer(s), ${attachmentsToDelete.size} receipt(s) removed; balance reset to 0.00).",
+                nowMillis = now,
+            )
+
+            LedgerResult.Success(
+                AccountClearSummary(
+                    accountId = account.id,
+                    accountNickname = account.nickname,
+                    clearedTransactionCount = postedCount,
+                    clearedTransferCount = impact.linkedTransferCount,
+                    deletedAttachments = attachmentsToDelete,
+                )
+            )
+        }
+    }
+
+    /**
+     * Permanently deletes a single transaction from history (including any paired reversal entry),
+     * removing both sides of its double-entry postings and cleanly recalculating linked loan,
+     * installment, recurring bill, or savings balances atomically.
+     */
+    suspend fun deleteTransactionPermanently(transactionId: String): LedgerResult<TransactionDeletionSummary> {
+        return database.withTransaction {
+            val header = ledgerDao.getHeaderById(transactionId)
+                ?: return@withTransaction LedgerResult.ValidationError("Transaction not found")
+            if (header.status == TransactionStatus.REVERSAL_ENTRY) {
+                return@withTransaction LedgerResult.ValidationError(
+                    "Reversal entries are removed automatically when deleting the original transaction."
+                )
+            }
+            val now = clockMillis()
+            val label = header.merchantOrRecipient?.takeIf { it.isNotBlank() }
+                ?: header.transactionType.displayName
+
+            val attachmentsToDelete = detachAndDeleteTransactionsAtomic(setOf(transactionId), now)
+
+            logAudit(
+                entityType = "TRANSACTION",
+                entityId = transactionId,
+                action = "TRANSACTION_DELETED_PERMANENTLY",
+                summary = "Permanently deleted transaction '$label' (${Money.format(header.displayAmountMinor, header.currency)}).",
+                nowMillis = now,
+            )
+
+            LedgerResult.Success(
+                TransactionDeletionSummary(
+                    transactionId = transactionId,
+                    label = label,
+                    deletedAttachments = attachmentsToDelete,
+                )
+            )
+        }
+    }
+
+    /**
+     * Permanently deletes ALL transaction history in the active workspace while preserving
+     * every user account (reset to 0.00), cards, categories, recipients, templates, budgets,
+     * savings goal definitions, recurring bill schedules, and app settings.
+     */
+    suspend fun clearAllTransactionHistory(): LedgerResult<HistoryClearSummary> {
+        return database.withTransaction {
+            val now = clockMillis()
+            val allHeaders = ledgerDao.getAllHeadersRaw()
+            val postedCount = allHeaders.count { it.status == TransactionStatus.POSTED }
+            val allTxIds = allHeaders.map { it.id }
+
+            val attachmentsToDelete = if (allTxIds.isNotEmpty()) {
+                allTxIds.chunked(200).flatMap { chunk -> coreDao.getAttachmentsForTransactions(chunk) }
+            } else {
+                emptyList()
+            }
+            if (attachmentsToDelete.isNotEmpty()) {
+                attachmentsToDelete.map { it.id }.chunked(200).forEach { chunk ->
+                    coreDao.deleteAttachmentsByIds(chunk)
+                }
+            }
+
+            // Reset obligation & savings payment links cleanly before wiping ledger rows
+            obligationDao.deleteAllLoanRepayments()
+            val allLoans = obligationDao.getAllLoans()
+            allLoans.forEach { loan ->
+                if (loan.initialTransactionId != null || loan.status != LoanStatus.ACTIVE) {
+                    obligationDao.upsertLoan(
+                        loan.copy(
+                            initialTransactionId = null,
+                            status = if (loan.principalMinor > 0L) LoanStatus.ACTIVE else LoanStatus.SETTLED,
+                            updatedAtMillis = now,
+                        )
+                    )
+                }
+            }
+
+            obligationDao.deleteAllInstallmentPayments()
+            val todayStart = RecurrenceDateCalculator.localDateToStartOfDayMillis(
+                RecurrenceDateCalculator.millisToLocalDate(now)
+            )
+            obligationDao.getAllInstallmentPlans().forEach { plan ->
+                val schedules = obligationDao.getSchedulesForPlan(plan.id)
+                schedules.forEach { sched ->
+                    // Preserve pre-install paid slots on ongoing plans; reset Walletora-paid slots
+                    val shouldReset = !plan.isExistingPreInstall || sched.paidAmountMinor > 0L
+                    if (shouldReset && !plan.isExistingPreInstall) {
+                        val nextStatus = if (sched.dueDateMillis < todayStart) {
+                            InstallmentScheduleStatus.OVERDUE
+                        } else {
+                            InstallmentScheduleStatus.UPCOMING
+                        }
+                        obligationDao.upsertInstallmentSchedule(
+                            sched.copy(paidAmountMinor = 0L, status = nextStatus, updatedAtMillis = now)
+                        )
+                    }
+                }
+                if (plan.initialTransactionId != null || plan.status == InstallmentPlanStatus.COMPLETED) {
+                    obligationDao.upsertInstallmentPlan(
+                        plan.copy(
+                            initialTransactionId = null,
+                            status = InstallmentPlanStatus.ACTIVE,
+                            updatedAtMillis = now,
+                        )
+                    )
+                }
+            }
+
+            obligationDao.getAllBillOccurrences().forEach { occ ->
+                if (occ.linkedTransactionId != null || occ.actualPaidAmountMinor > 0L) {
+                    val nextStatus = if (occ.dueDateMillis < todayStart) {
+                        BillOccurrenceStatus.OVERDUE
+                    } else {
+                        BillOccurrenceStatus.PENDING
+                    }
+                    obligationDao.upsertBillOccurrence(
+                        occ.copy(
+                            linkedTransactionId = null,
+                            actualPaidAmountMinor = 0L,
+                            status = nextStatus,
+                            updatedAtMillis = now,
+                        )
+                    )
+                }
+            }
+
+            obligationDao.deleteAllSavingsAllocations()
+            obligationDao.getAllSavingsGoals().forEach { g ->
+                if (g.status == SavingsGoalStatus.COMPLETED) {
+                    obligationDao.upsertSavingsGoal(g.copy(status = SavingsGoalStatus.ACTIVE, updatedAtMillis = now))
+                }
+            }
+
+            // Delete all postings first (FK RESTRICT), then headers
+            ledgerDao.deleteAllPostings()
+            ledgerDao.deleteAllHeaders()
+
+            logAudit(
+                entityType = "WORKSPACE",
+                entityId = "ALL_HISTORY",
+                action = "ALL_HISTORY_CLEARED",
+                summary = "Permanently cleared all transaction history ($postedCount posted entry/entries, ${attachmentsToDelete.size} receipt(s)). All accounts preserved at 0.00.",
+                nowMillis = now,
+            )
+
+            LedgerResult.Success(
+                HistoryClearSummary(
+                    clearedTransactionCount = postedCount,
+                    deletedAttachments = attachmentsToDelete,
+                )
+            )
+        }
+    }
+
+    /**
+     * Shared atomic helper that cleanly detaches/recalculates all dependent loans, installments,
+     * recurring bills, savings allocations, and encrypted receipt rows for [initialTxIds] (plus
+     * any paired reversal entries), then deletes BOTH sides of every balanced journal entry.
+     */
+    private suspend fun detachAndDeleteTransactionsAtomic(
+        initialTxIds: Set<String>,
+        now: Long,
+    ): List<AttachmentEntity> {
+        if (initialTxIds.isEmpty()) return emptyList()
+
+        // Expand with any paired REVERSAL_ENTRY headers so double-entry remains zero-sum
+        val expandedTxIds = initialTxIds.toMutableSet()
+        initialTxIds.chunked(200).forEach { chunk ->
+            ledgerDao.getReversalHeadersForTransactions(chunk).forEach { rev ->
+                expandedTxIds.add(rev.id)
+            }
+        }
+        val txIdList = expandedTxIds.toList()
+        val todayStart = RecurrenceDateCalculator.localDateToStartOfDayMillis(
+            RecurrenceDateCalculator.millisToLocalDate(now)
+        )
+
+        // 1. Collect & remove attachments tied to deleted transactions
+        val attachmentsToDelete = txIdList.chunked(200).flatMap { chunk ->
+            coreDao.getAttachmentsForTransactions(chunk)
+        }
+        if (attachmentsToDelete.isNotEmpty()) {
+            attachmentsToDelete.map { it.id }.chunked(200).forEach { chunk ->
+                coreDao.deleteAttachmentsByIds(chunk)
+            }
+        }
+
+        // 2. Clean up Loan Repayments & Friend-Paid Expense loan principals
+        val affectedLoanIds = mutableSetOf<String>()
+        val allLoanRepayments = obligationDao.getAllLoanRepayments()
+        allLoanRepayments.forEach { rep ->
+            if (rep.transactionId in expandedTxIds) affectedLoanIds.add(rep.loanId)
+        }
+        txIdList.chunked(200).forEach { chunk ->
+            obligationDao.deleteLoanRepaymentsByTransactionIds(chunk)
+            obligationDao.clearLoanInitialTransactionIds(chunk, now)
+        }
+
+        // Check if any deleted POSTED headers are Friend-Paid expenses linked to a loan
+        val headersToDelete = txIdList.mapNotNull { ledgerDao.getHeaderById(it) }
+        val friendExpenseDeductionByLoan = mutableMapOf<String, Long>()
+        headersToDelete.forEach { h ->
+            if (h.status == TransactionStatus.POSTED &&
+                h.paymentMethod == PaymentMethod.FRIEND_PAID &&
+                h.relatedEntityType == "LOAN" &&
+                h.relatedEntityId != null
+            ) {
+                friendExpenseDeductionByLoan[h.relatedEntityId] =
+                    (friendExpenseDeductionByLoan[h.relatedEntityId] ?: 0L) + h.displayAmountMinor
+                affectedLoanIds.add(h.relatedEntityId)
+            }
+        }
+        affectedLoanIds.forEach { loanId ->
+            val loan = obligationDao.getLoanById(loanId) ?: return@forEach
+            val deducted = friendExpenseDeductionByLoan[loanId] ?: 0L
+            val newPrincipal = (loan.principalMinor - deducted).coerceAtLeast(0L)
+            val activeRepayments = obligationDao.getActiveRepaymentsForLoan(loanId)
+            val totalRepaid = activeRepayments.sumOf { it.principalPaidMinor }
+            if (newPrincipal == 0L && activeRepayments.isEmpty()) {
+                obligationDao.deleteLoanRepaymentsForLoan(loanId)
+                obligationDao.deleteLoanById(loanId)
+            } else {
+                val effectivePrincipal = maxOf(newPrincipal, totalRepaid)
+                val newStatus = when {
+                    totalRepaid >= effectivePrincipal -> LoanStatus.SETTLED
+                    totalRepaid > 0L -> LoanStatus.PARTIALLY_PAID
+                    loan.dueDateMillis != null && loan.dueDateMillis < todayStart -> LoanStatus.OVERDUE
+                    else -> LoanStatus.ACTIVE
+                }
+                obligationDao.upsertLoan(
+                    loan.copy(
+                        principalMinor = effectivePrincipal,
+                        status = newStatus,
+                        updatedAtMillis = now,
+                    )
+                )
+            }
+        }
+
+        // 3. Clean up Installment Payments & recompute schedule/plan statuses
+        val affectedPlanIds = mutableSetOf<String>()
+        val deletedPaymentSumBySchedule = mutableMapOf<String, Long>()
+        obligationDao.getAllInstallmentPayments().forEach { pay ->
+            if (pay.transactionId in expandedTxIds) {
+                affectedPlanIds.add(pay.planId)
+                if (!pay.isReversed) {
+                    deletedPaymentSumBySchedule[pay.scheduleId] =
+                        (deletedPaymentSumBySchedule[pay.scheduleId] ?: 0L) + pay.principalPaidMinor
+                }
+            }
+        }
+        txIdList.chunked(200).forEach { chunk ->
+            obligationDao.deleteInstallmentPaymentsByTransactionIds(chunk)
+            obligationDao.clearInstallmentInitialTransactionIds(chunk, now)
+        }
+        affectedPlanIds.forEach { planId ->
+            val plan = obligationDao.getInstallmentPlanById(planId) ?: return@forEach
+            val schedules = obligationDao.getSchedulesForPlan(planId)
+            var allPaid = schedules.isNotEmpty()
+            schedules.forEach { sched ->
+                val removed = deletedPaymentSumBySchedule[sched.id] ?: 0L
+                val newPaid = (sched.paidAmountMinor - removed).coerceAtLeast(0L)
+                val newStatus = when {
+                    newPaid >= sched.expectedAmountMinor -> InstallmentScheduleStatus.PAID
+                    newPaid > 0L -> InstallmentScheduleStatus.PARTIALLY_PAID
+                    sched.dueDateMillis < todayStart -> InstallmentScheduleStatus.OVERDUE
+                    else -> InstallmentScheduleStatus.UPCOMING
+                }
+                if (newStatus != InstallmentScheduleStatus.PAID) allPaid = false
+                if (removed > 0L || newStatus != sched.status) {
+                    obligationDao.upsertInstallmentSchedule(
+                        sched.copy(paidAmountMinor = newPaid, status = newStatus, updatedAtMillis = now)
+                    )
+                }
+            }
+            val newPlanStatus = if (allPaid) InstallmentPlanStatus.COMPLETED else InstallmentPlanStatus.ACTIVE
+            if (newPlanStatus != plan.status) {
+                obligationDao.upsertInstallmentPlan(plan.copy(status = newPlanStatus, updatedAtMillis = now))
+            }
+        }
+
+        // 4. Reset Recurring Bill Occurrences linked to deleted transactions
+        obligationDao.getAllBillOccurrences().forEach { occ ->
+            if (occ.linkedTransactionId != null && occ.linkedTransactionId in expandedTxIds) {
+                val nextStatus = if (occ.dueDateMillis < todayStart) {
+                    BillOccurrenceStatus.OVERDUE
+                } else {
+                    BillOccurrenceStatus.PENDING
+                }
+                obligationDao.upsertBillOccurrence(
+                    occ.copy(
+                        linkedTransactionId = null,
+                        actualPaidAmountMinor = 0L,
+                        status = nextStatus,
+                        updatedAtMillis = now,
+                    )
+                )
+            }
+        }
+
+        // 5. Clean up Savings Allocations linked to deleted transactions & recompute goal statuses
+        val affectedGoalIds = mutableSetOf<String>()
+        obligationDao.getAllSavingsAllocations().forEach { alloc ->
+            if (alloc.linkedTransactionId != null && alloc.linkedTransactionId in expandedTxIds) {
+                affectedGoalIds.add(alloc.goalId)
+            }
+        }
+        txIdList.chunked(200).forEach { chunk ->
+            obligationDao.deleteSavingsAllocationsByTransactionIds(chunk)
+        }
+        affectedGoalIds.forEach { goalId ->
+            val goal = obligationDao.getSavingsGoalById(goalId) ?: return@forEach
+            val reserved = obligationDao.getReservedAmountForGoal(goalId)
+            val newStatus = if (reserved >= goal.targetAmountMinor && goal.targetAmountMinor > 0L) {
+                SavingsGoalStatus.COMPLETED
+            } else {
+                SavingsGoalStatus.ACTIVE
+            }
+            if (newStatus != goal.status && goal.status != SavingsGoalStatus.ARCHIVED) {
+                obligationDao.upsertSavingsGoal(goal.copy(status = newStatus, updatedAtMillis = now))
+            }
+        }
+
+        // 6. Delete BOTH sides of every balanced journal entry (postings first for FK RESTRICT)
+        txIdList.chunked(200).forEach { chunk ->
+            ledgerDao.deletePostingsForTransactions(chunk)
+            ledgerDao.deleteHeadersByIds(chunk)
+        }
+
+        return attachmentsToDelete
     }
 
     private suspend fun computeAccountDeletionImpactInternal(account: AccountEntity): AccountDeletionImpact {

@@ -765,6 +765,7 @@ class WalletoraViewModel(
     fun deleteAccountPermanently(
         accountId: String,
         allowCascadeOwnTransactions: Boolean = false,
+        allowCascadeLinkedDependencies: Boolean = false,
         onSuccess: () -> Unit = {},
         onError: (String) -> Unit = {},
     ) {
@@ -773,6 +774,7 @@ class WalletoraViewModel(
                 val res = ws.ledgerEngine.deleteAccountSafely(
                     accountId = accountId,
                     allowCascadeOwnTransactions = allowCascadeOwnTransactions,
+                    allowCascadeLinkedDependencies = allowCascadeLinkedDependencies,
                 )
                 if (res is LedgerResult.Success && res.data.deletedAttachments.isNotEmpty()) {
                     ws.attachmentStore.deleteFiles(res.data.deletedAttachments)
@@ -783,6 +785,92 @@ class WalletoraViewModel(
                 when (res) {
                     is LedgerResult.Success -> {
                         showMessage("Account '${res.data.accountNickname}' deleted permanently")
+                        onSuccess()
+                    }
+                    is LedgerResult.ValidationError -> {
+                        showMessage(res.message, isError = true)
+                        onError(res.message)
+                    }
+                }
+            },
+            onMainError = onError,
+        )
+    }
+
+    fun clearAccountData(
+        accountId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        runWorkspaceWrite(
+            work = { ws ->
+                val res = ws.ledgerEngine.clearAccountData(accountId)
+                if (res is LedgerResult.Success && res.data.deletedAttachments.isNotEmpty()) {
+                    ws.attachmentStore.deleteFiles(res.data.deletedAttachments)
+                }
+                res
+            },
+            onMainResult = { res ->
+                when (res) {
+                    is LedgerResult.Success -> {
+                        showMessage("Cleared ${res.data.clearedTransactionCount} record(s) from '${res.data.accountNickname}'")
+                        onSuccess()
+                    }
+                    is LedgerResult.ValidationError -> {
+                        showMessage(res.message, isError = true)
+                        onError(res.message)
+                    }
+                }
+            },
+            onMainError = onError,
+        )
+    }
+
+    fun deleteTransactionPermanently(
+        transactionId: String,
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        runWorkspaceWrite(
+            work = { ws ->
+                val res = ws.ledgerEngine.deleteTransactionPermanently(transactionId)
+                if (res is LedgerResult.Success && res.data.deletedAttachments.isNotEmpty()) {
+                    ws.attachmentStore.deleteFiles(res.data.deletedAttachments)
+                }
+                res
+            },
+            onMainResult = { res ->
+                when (res) {
+                    is LedgerResult.Success -> {
+                        showMessage("Deleted '${res.data.label}' permanently")
+                        onSuccess()
+                    }
+                    is LedgerResult.ValidationError -> {
+                        showMessage(res.message, isError = true)
+                        onError(res.message)
+                    }
+                }
+            },
+            onMainError = onError,
+        )
+    }
+
+    fun clearAllTransactionHistory(
+        onSuccess: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        runWorkspaceWrite(
+            work = { ws ->
+                val res = ws.ledgerEngine.clearAllTransactionHistory()
+                if (res is LedgerResult.Success && res.data.deletedAttachments.isNotEmpty()) {
+                    ws.attachmentStore.deleteFiles(res.data.deletedAttachments)
+                }
+                res
+            },
+            onMainResult = { res ->
+                when (res) {
+                    is LedgerResult.Success -> {
+                        showMessage("Cleared ${res.data.clearedTransactionCount} transaction(s) from history")
                         onSuccess()
                     }
                     is LedgerResult.ValidationError -> {

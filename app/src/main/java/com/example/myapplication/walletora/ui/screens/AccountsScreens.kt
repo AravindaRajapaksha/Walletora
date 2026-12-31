@@ -1230,6 +1230,7 @@ fun AccountDetailScreen(
     var showOverflowMenu by remember { mutableStateOf(false) }
     var showAdjustBalanceDialog by rememberSaveable { mutableStateOf(false) }
     var showEditOpeningDialog by rememberSaveable { mutableStateOf(false) }
+    var showClearAccountDataDialog by rememberSaveable { mutableStateOf(false) }
     var showDeleteAccountDialog by rememberSaveable { mutableStateOf(false) }
     var showAddCardDialog by rememberSaveable { mutableStateOf(false) }
     var editingCardId by rememberSaveable { mutableStateOf<String?>(null) }
@@ -1298,8 +1299,22 @@ fun AccountDetailScreen(
                                     scope.launch { listState.animateScrollToItem(historySectionIndex) }
                                 },
                             )
+                            HorizontalDivider(color = semantic.cardBorder)
+                            DropdownMenuItem(
+                                text = { Text("Clear Account Data", color = semantic.expense) },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.CleaningServices,
+                                        contentDescription = null,
+                                        tint = semantic.expense,
+                                    )
+                                },
+                                onClick = {
+                                    showOverflowMenu = false
+                                    showClearAccountDataDialog = true
+                                },
+                            )
                             if (!acc.isDefaultCashWallet) {
-                                HorizontalDivider(color = semantic.cardBorder)
                                 if (acc.isArchived) {
                                     DropdownMenuItem(
                                         text = { Text("Restore Account") },
@@ -1518,7 +1533,11 @@ fun AccountDetailScreen(
             }
 
             item {
-                SectionHeader(title = "Account History (${accountTxs.size})")
+                SectionHeader(
+                    title = "Account History (${accountTxs.size})",
+                    actionLabel = if (accountTxs.isNotEmpty()) "Clear Data" else null,
+                    onActionClick = if (accountTxs.isNotEmpty()) ({ showClearAccountDataDialog = true }) else null,
+                )
             }
             if (accountTxs.isEmpty()) {
                 item {
@@ -1562,6 +1581,16 @@ fun AccountDetailScreen(
             state = state,
             viewModel = viewModel,
             onDismiss = { showEditOpeningDialog = false },
+        )
+    }
+
+    if (showClearAccountDataDialog) {
+        ClearAccountDataConfirmationDialog(
+            accountId = acc.id,
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { showClearAccountDataDialog = false },
+            onCleared = { showClearAccountDataDialog = false },
         )
     }
 

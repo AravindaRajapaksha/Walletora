@@ -728,6 +728,7 @@ fun SettingsScreen(
     var showAuditLogDialog by rememberSaveable { mutableStateOf(false) }
     var showAboutDialog by rememberSaveable { mutableStateOf(false) }
     var showPracticeModeDialog by rememberSaveable { mutableStateOf(false) }
+    var showClearAllHistoryDialog by rememberSaveable { mutableStateOf(false) }
     var showFinancialResetDialog by rememberSaveable { mutableStateOf(false) }
     var showFactoryResetDialog by rememberSaveable { mutableStateOf(false) }
 
@@ -1026,6 +1027,25 @@ fun SettingsScreen(
                         } else {
                             Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
+                    }
+                    HorizontalDivider(color = semantic.cardBorder)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showClearAllHistoryDialog = true }
+                            .padding(vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Clear All Transaction History", style = MaterialTheme.typography.titleSmall, color = semantic.expense)
+                            Text(
+                                "Delete all transaction history & reset account balances to 0.00 while keeping accounts, cards, and settings",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(Icons.Rounded.ChevronRight, contentDescription = null, tint = semantic.expense)
                     }
                     HorizontalDivider(color = semantic.cardBorder)
                     Row(
@@ -1368,6 +1388,15 @@ fun SettingsScreen(
                 showPracticeModeDialog = false
                 onWorkspaceSwitched()
             },
+        )
+    }
+
+    if (showClearAllHistoryDialog) {
+        ClearAllHistoryConfirmationDialog(
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { showClearAllHistoryDialog = false },
+            onCleared = { showClearAllHistoryDialog = false },
         )
     }
 

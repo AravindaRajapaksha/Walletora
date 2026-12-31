@@ -36,6 +36,15 @@ interface ObligationAndPlanningDao {
     @Upsert
     suspend fun upsertLoans(loans: List<LoanEntity>)
 
+    @Query("DELETE FROM loans WHERE id = :loanId")
+    suspend fun deleteLoanById(loanId: String)
+
+    @Query("UPDATE loans SET preferredAccountId = NULL, updatedAtMillis = :now WHERE preferredAccountId = :accountId")
+    suspend fun clearLoanPreferredAccount(accountId: String, now: Long)
+
+    @Query("UPDATE loans SET initialTransactionId = NULL, updatedAtMillis = :now WHERE initialTransactionId IN (:txIds)")
+    suspend fun clearLoanInitialTransactionIds(txIds: List<String>, now: Long)
+
     // Loan Repayments
     @Query("SELECT * FROM loan_repayments WHERE isReversed = 0 ORDER BY paidAtMillis DESC")
     fun observeActiveLoanRepayments(): Flow<List<LoanRepaymentEntity>>
@@ -58,6 +67,15 @@ interface ObligationAndPlanningDao {
     @Upsert
     suspend fun upsertLoanRepayments(repayments: List<LoanRepaymentEntity>)
 
+    @Query("DELETE FROM loan_repayments WHERE transactionId IN (:txIds)")
+    suspend fun deleteLoanRepaymentsByTransactionIds(txIds: List<String>)
+
+    @Query("DELETE FROM loan_repayments WHERE loanId = :loanId")
+    suspend fun deleteLoanRepaymentsForLoan(loanId: String)
+
+    @Query("DELETE FROM loan_repayments")
+    suspend fun deleteAllLoanRepayments()
+
     // Installment Plans
     @Query("SELECT * FROM installment_plans ORDER BY status ASC, purchaseDateMillis DESC")
     fun observeAllInstallmentPlans(): Flow<List<InstallmentPlanEntity>>
@@ -73,6 +91,12 @@ interface ObligationAndPlanningDao {
 
     @Upsert
     suspend fun upsertInstallmentPlans(plans: List<InstallmentPlanEntity>)
+
+    @Query("UPDATE installment_plans SET preferredAccountId = NULL, updatedAtMillis = :now WHERE preferredAccountId = :accountId")
+    suspend fun clearInstallmentPreferredAccount(accountId: String, now: Long)
+
+    @Query("UPDATE installment_plans SET initialTransactionId = NULL, updatedAtMillis = :now WHERE initialTransactionId IN (:txIds)")
+    suspend fun clearInstallmentInitialTransactionIds(txIds: List<String>, now: Long)
 
     // Installment Schedules
     @Query("SELECT * FROM installment_schedules ORDER BY dueDateMillis ASC, installmentNumber ASC")
@@ -121,6 +145,12 @@ interface ObligationAndPlanningDao {
     @Upsert
     suspend fun upsertInstallmentPayments(payments: List<InstallmentPaymentEntity>)
 
+    @Query("DELETE FROM installment_payments WHERE transactionId IN (:txIds)")
+    suspend fun deleteInstallmentPaymentsByTransactionIds(txIds: List<String>)
+
+    @Query("DELETE FROM installment_payments")
+    suspend fun deleteAllInstallmentPayments()
+
     // Recurring Bills
     @Query("SELECT * FROM recurring_bills ORDER BY isArchived ASC, nextDueDateMillis ASC")
     fun observeAllRecurringBills(): Flow<List<RecurringBillEntity>>
@@ -136,6 +166,9 @@ interface ObligationAndPlanningDao {
 
     @Upsert
     suspend fun upsertRecurringBills(bills: List<RecurringBillEntity>)
+
+    @Query("UPDATE recurring_bills SET preferredAccountId = NULL, updatedAtMillis = :now WHERE preferredAccountId = :accountId")
+    suspend fun clearBillPreferredAccount(accountId: String, now: Long)
 
     // Bill Occurrences
     @Query("SELECT * FROM bill_occurrences ORDER BY dueDateMillis ASC")
@@ -197,6 +230,9 @@ interface ObligationAndPlanningDao {
     @Upsert
     suspend fun upsertSavingsGoals(goals: List<SavingsGoalEntity>)
 
+    @Query("UPDATE savings_goals SET linkedAccountId = NULL, updatedAtMillis = :now WHERE linkedAccountId = :accountId")
+    suspend fun clearSavingsGoalLinkedAccount(accountId: String, now: Long)
+
     // Savings Allocations
     @Query("SELECT * FROM savings_allocations ORDER BY occurredAtMillis DESC")
     fun observeAllSavingsAllocations(): Flow<List<SavingsAllocationEntity>>
@@ -212,6 +248,12 @@ interface ObligationAndPlanningDao {
 
     @Query("DELETE FROM savings_allocations WHERE linkedTransactionId = :txId")
     suspend fun deleteSavingsAllocationByTransactionId(txId: String)
+
+    @Query("DELETE FROM savings_allocations WHERE linkedTransactionId IN (:txIds)")
+    suspend fun deleteSavingsAllocationsByTransactionIds(txIds: List<String>)
+
+    @Query("DELETE FROM savings_allocations")
+    suspend fun deleteAllSavingsAllocations()
 
     @Query("SELECT * FROM savings_allocations ORDER BY createdAtMillis ASC")
     suspend fun getAllSavingsAllocations(): List<SavingsAllocationEntity>

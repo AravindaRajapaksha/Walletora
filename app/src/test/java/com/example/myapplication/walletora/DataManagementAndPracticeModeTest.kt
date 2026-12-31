@@ -29,6 +29,8 @@ import com.example.myapplication.walletora.security.SensitiveAuthResult
 import com.example.myapplication.walletora.ui.WalletoraUiState
 import com.example.myapplication.walletora.ui.WalletoraViewModel
 import com.example.myapplication.walletora.ui.components.PracticeModeBanner
+import com.example.myapplication.walletora.ui.screens.ClearAccountDataConfirmationDialog
+import com.example.myapplication.walletora.ui.screens.ClearAllHistoryConfirmationDialog
 import com.example.myapplication.walletora.ui.screens.DeleteAccountConfirmationDialog
 import com.example.myapplication.walletora.ui.screens.FactoryResetDialog
 import com.example.myapplication.walletora.ui.screens.ResetFinancialDataDialog
@@ -979,5 +981,349 @@ class DataManagementAndPracticeModeTest {
         composeRule.onNodeWithText("Type RESET WALLETORA").performTextClearance()
         composeRule.onNodeWithText("Type RESET WALLETORA").performTextInput("RESET WALLETORA")
         composeRule.onNodeWithText("Continue to Final Confirmation").assertIsEnabled()
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST CASE M: Clear Account Data (Bank & Default Cash Wallet)
+    // -------------------------------------------------------------------------
+    @Test
+    fun testM_clearAccountData_worksForBankAndDefaultCashWallet_andPreservesDoubleEntry() = runBlocking {
+        val engine = container.personalWorkspace.ledgerEngine
+        val db = container.personalWorkspace.database
+        val cashId = SystemAccountIds.DEFAULT_CASH_WALLET
+
+        val bankId = (engine.createAccountWithOpeningBalance(
+            CreateAccountRequest(
+                bankName = "BOC",
+                nickname = "BOC Everyday",
+                accountType = AccountType.SAVINGS,
+                openingBalanceMinor = 5_000_000L,
+            )
+        ) as LedgerResult.Success).data
+
+        // Record expense on bank + ATM withdrawal to Cash Wallet + Cash expense
+        assertTrue(
+            engine.recordExpense(
+                RecordExpenseRequest(
+                    amountMinor = 500_000L,
+                    categoryId = "cat_exp_food",
+                    sourceAccountId = bankId,
+                    paymentMethod = PaymentMethod.DEBIT_CARD,
+                    merchantOrRecipient = "Supermarket",
+                )
+            ) is LedgerResult.Success
+        )
+        assertTrue(
+            engine.recordInternalTransfer(
+                RecordTransferRequest(
+                    fromAccountId = bankId,
+                    toAccountId = cashId,
+                    amountMinor = 1_000_000L,
+                    transactionType = TransactionType.ATM_WITHDRAWAL,
+                )
+            ) is LedgerResult.Success
+        )
+        assertTrue(
+            engine.recordExpense(
+                RecordExpenseRequest(
+                    amountMinor = 200_000L,
+                    categoryId = "cat_exp_transport",
+                    sourceAccountId = cashId,
+                    paymentMethod = PaymentMethod.CASH,
+                    merchantOrRecipient = "Bus",
+                )
+            ) is LedgerResult.Success
+        )
+
+        assertEquals(3_500_000L, db.ledgerDao().getAccountBalanceMinor(bankId))
+        assertEquals(800_000L, db.ledgerDao().getAccountBalanceMinor(cashId))
+
+        // Clear BOC Everyday -> BOC resets to 0.00, account stays active, ATM withdrawal removed cleanly on both sides
+        val clearBank = (engine.clearAccountData(bankId) as LedgerResult.Success).data
+        assertEquals("BOC Everyday", clearBank.accountNickname)
+        assertEquals(1, clearBank.clearedTransferCount)
+        assertNotNull("Cleared account itself must remain active", db.coreDao().getAccountById(bankId))
+        assertEquals(0L, db.ledgerDao().getAccountBalanceMinor(bankId))
+        assertAllJournalEntriesBalanced(db)
+
+        // Clear Default Cash Wallet -> Cash Wallet resets to 0.00 and stays active!
+        val clearCash = (engine.clearAccountData(cashId) as LedgerResult.Success).data
+        assertEquals(cashId, clearCash.accountId)
+        assertNotNull("Default Cash Wallet must remain active", db.coreDao().getAccountById(cashId))
+        assertEquals(0L, db.ledgerDao().getAccountBalanceMinor(cashId))
+        assertTrue(db.coreDao().getAllAuditEvents().any { it.action == "ACCOUNT_DATA_CLEARED" && it.entityId == cashId })
+        assertAllJournalEntriesBalanced(db)
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST CASE N: Permanently Delete Individual Transaction (Expense, KOKO Payment, Friend Expense)
+    // -------------------------------------------------------------------------
+    @Test
+    fun testN_deleteTransactionPermanently_cleansJournalAndRestoresLoanKokoAndBalances() = runBlocking {
+        val engine = container.personalWorkspace.ledgerEngine
+        val db = container.personalWorkspace.database
+
+        val bankId = (engine.createAccountWithOpeningBalance(
+            CreateAccountRequest(
+                bankName = "Commercial Bank",
+                nickname = "ComBank",
+                accountType = AccountType.SAVINGS,
+                openingBalanceMinor = 5_000_000L,
+            )
+        ) as LedgerResult.Success).data
+
+        val expTxId = (engine.recordExpense(
+            RecordExpenseRequest(
+                amountMinor = 400_000L,
+                categoryId = "cat_exp_food",
+                sourceAccountId = bankId,
+                paymentMethod = PaymentMethod.DEBIT_CARD,
+                merchantOrRecipient = "Coffee Shop",
+            )
+        ) as LedgerResult.Success).data
+        assertEquals(4_600_000L, db.ledgerDao().getAccountBalanceMinor(bankId))
+
+        // Permanently delete expense -> gone from DB completely, balance restored to 50,000
+        val delExp = engine.deleteTransactionPermanently(expTxId)
+        assertTrue(delExp is LedgerResult.Success)
+        assertNull(db.ledgerDao().getHeaderById(expTxId))
+        assertEquals(5_000_000L, db.ledgerDao().getAccountBalanceMinor(bankId))
+
+        // Friend-paid expense permanent delete -> removes loan cleanly
+        val friendTxId = (engine.recordFriendPaidExpense(
+            RecordFriendPaidExpenseRequest(
+                amountMinor = 150_000L,
+                categoryId = "cat_exp_food",
+                friendName = "Ruwan",
+                merchantOrRecipient = "Dinner",
+            )
+        ) as LedgerResult.Success).data
+        assertEquals(1, db.obligationAndPlanningDao().getAllLoans().size)
+        assertTrue(engine.deleteTransactionPermanently(friendTxId) is LedgerResult.Success)
+        assertTrue("Loan created solely by deleted friend expense should be removed", db.obligationAndPlanningDao().getAllLoans().isEmpty())
+
+        // KOKO installment payment permanent delete -> restores schedule unpaid & bank balance
+        val planId = (engine.createInstallmentPlan(
+            CreateInstallmentPlanRequest(
+                providerName = "KOKO",
+                merchantName = "TechStore",
+                productName = "Mouse",
+                totalPurchaseAmountMinor = 900_000L,
+                downPaymentMinor = 0L,
+                installmentCount = 3,
+                firstDueDate = LocalDate.now().plusDays(14),
+                preferredAccountId = bankId,
+                categoryId = "cat_exp_shopping",
+            )
+        ) as LedgerResult.Success).data
+        val firstSched = db.obligationAndPlanningDao().getSchedulesForPlan(planId).first()
+        val payTxId = (engine.payInstallment(
+            PayInstallmentRequest(
+                planId = planId,
+                scheduleId = firstSched.id,
+                principalAmountMinor = 300_000L,
+                payingAccountId = bankId,
+            )
+        ) as LedgerResult.Success).data
+        assertEquals(4_700_000L, db.ledgerDao().getAccountBalanceMinor(bankId))
+
+        assertTrue(engine.deleteTransactionPermanently(payTxId) is LedgerResult.Success)
+        assertEquals(5_000_000L, db.ledgerDao().getAccountBalanceMinor(bankId))
+        val restoredSched = db.obligationAndPlanningDao().getInstallmentScheduleById(firstSched.id)!!
+        assertEquals(0L, restoredSched.paidAmountMinor)
+        assertEquals(InstallmentScheduleStatus.UPCOMING, restoredSched.status)
+        assertAllJournalEntriesBalanced(db)
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST CASE O: Clear All Transaction History (Preserves Accounts, Cards, Categories)
+    // -------------------------------------------------------------------------
+    @Test
+    fun testO_clearAllTransactionHistory_wipesHistoryWhilePreservingAccountsAndCards() = runBlocking {
+        val engine = container.personalWorkspace.ledgerEngine
+        val repo = container.personalWorkspace.repository
+        val db = container.personalWorkspace.database
+
+        val bankId = (engine.createAccountWithOpeningBalance(
+            CreateAccountRequest(
+                bankName = "HNB",
+                nickname = "HNB Main",
+                accountType = AccountType.SAVINGS,
+                openingBalanceMinor = 2_500_000L,
+            )
+        ) as LedgerResult.Success).data
+        repo.saveCard(
+            CardEntity(
+                id = "card_keep_me",
+                cardNickname = "HNB Visa",
+                linkedAccountId = bankId,
+                cardType = CardType.DEBIT,
+                createdAtMillis = System.currentTimeMillis(),
+                updatedAtMillis = System.currentTimeMillis(),
+            )
+        )
+        assertTrue(
+            engine.recordExpense(
+                RecordExpenseRequest(
+                    amountMinor = 300_000L,
+                    categoryId = "cat_exp_food",
+                    sourceAccountId = bankId,
+                    paymentMethod = PaymentMethod.DEBIT_CARD,
+                    merchantOrRecipient = "Lunch",
+                )
+            ) is LedgerResult.Success
+        )
+
+        val clearRes = (engine.clearAllTransactionHistory() as LedgerResult.Success).data
+        assertTrue(clearRes.clearedTransactionCount >= 2)
+        assertTrue("All headers must be cleared", db.ledgerDao().getAllHeadersRaw().isEmpty())
+        assertTrue("All postings must be cleared", db.ledgerDao().getAllPostingsRaw().isEmpty())
+        assertNotNull("Bank account must be preserved", db.coreDao().getAccountById(bankId))
+        assertEquals(0L, db.ledgerDao().getAccountBalanceMinor(bankId))
+        assertEquals(1, db.coreDao().getCardsForAccount(bankId).size)
+        assertTrue(db.coreDao().getAllCategories().isNotEmpty())
+        assertAllJournalEntriesBalanced(db)
+    }
+
+    // -------------------------------------------------------------------------
+    // TEST CASE P: Permanent Account Deletion With Linked Dependencies (Explicit Cascade Approved)
+    // -------------------------------------------------------------------------
+    @Test
+    fun testP_deleteAccountWithLinkedDependencies_succeedsWhenExplicitlyApprovedAndKeepsLedgerBalanced() = runBlocking {
+        val engine = container.personalWorkspace.ledgerEngine
+        val db = container.personalWorkspace.database
+
+        val bankA = (engine.createAccountWithOpeningBalance(
+            CreateAccountRequest(
+                bankName = "BOC",
+                nickname = "BOC Cascade",
+                accountType = AccountType.SAVINGS,
+                openingBalanceMinor = 5_000_000L,
+            )
+        ) as LedgerResult.Success).data
+        val bankB = (engine.createAccountWithOpeningBalance(
+            CreateAccountRequest(
+                bankName = "Sampath",
+                nickname = "Sampath Keep",
+                accountType = AccountType.SAVINGS,
+                openingBalanceMinor = 2_000_000L,
+            )
+        ) as LedgerResult.Success).data
+
+        assertTrue(
+            engine.recordInternalTransfer(
+                RecordTransferRequest(
+                    fromAccountId = bankA,
+                    toAccountId = bankB,
+                    amountMinor = 1_000_000L,
+                    transactionType = TransactionType.INTERNAL_TRANSFER,
+                )
+            ) is LedgerResult.Success
+        )
+        assertTrue(
+            engine.createRecurringBill(
+                CreateRecurringBillRequest(
+                    name = "Internet",
+                    categoryId = "cat_exp_utilities",
+                    expectedAmountMinor = 350_000L,
+                    frequency = RecurrenceFrequency.MONTHLY,
+                    firstDueDate = LocalDate.now().plusDays(5),
+                    preferredAccountId = bankA,
+                )
+            ) is LedgerResult.Success
+        )
+
+        // Without explicit cascade approval -> still blocked
+        val blocked = engine.deleteAccountSafely(bankA, allowCascadeOwnTransactions = true, allowCascadeLinkedDependencies = false)
+        assertTrue(blocked is LedgerResult.ValidationError)
+
+        // With explicit user cascade approval -> atomically deletes account, unlinks bill, removes both transfer sides cleanly
+        val deleted = engine.deleteAccountSafely(
+            accountId = bankA,
+            allowCascadeOwnTransactions = true,
+            allowCascadeLinkedDependencies = true,
+        )
+        assertTrue("Cascade delete with explicit approval must succeed: $deleted", deleted is LedgerResult.Success)
+        assertNull(db.coreDao().getAccountById(bankA))
+        assertEquals("Bank B returns cleanly to its 20,000 opening balance", 2_000_000L, db.ledgerDao().getAccountBalanceMinor(bankB))
+        assertNull("Bill preferredAccountId must be unlinked cleanly", db.obligationAndPlanningDao().getAllRecurringBills().first().preferredAccountId)
+        assertAllJournalEntriesBalanced(db)
+    }
+
+    // -------------------------------------------------------------------------
+    // UI TEST: ClearAccountDataConfirmationDialog & ClearAllHistoryConfirmationDialog
+    // -------------------------------------------------------------------------
+    @Test
+    fun testUi_clearAccountDataAndClearHistoryDialogs_requireExactConfirmationAndApproval() {
+        val accId = runBlocking {
+            (container.personalWorkspace.ledgerEngine.createAccountWithOpeningBalance(
+                CreateAccountRequest(
+                    bankName = "BOC",
+                    nickname = "Clearable Bank",
+                    accountType = AccountType.SAVINGS,
+                    openingBalanceMinor = 500_000L,
+                )
+            ) as LedgerResult.Success).data
+        }
+        val vm = createManagedViewModel()
+
+        composeRule.setContent {
+            WalletoraTheme(themeMode = ThemeMode.LIGHT) {
+                ClearAccountDataConfirmationDialog(
+                    accountId = accId,
+                    state = WalletoraUiState(isReady = true),
+                    viewModel = vm,
+                    onDismiss = {},
+                    onCleared = {},
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            ShadowLooper.idleMainLooper()
+            composeRule.onAllNodesWithText("Type CLEAR to confirm").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("Clear Account Data").assertIsNotEnabled()
+        composeRule.onNodeWithText("Type CLEAR to confirm").performScrollTo().performTextInput("clear")
+        composeRule.onNodeWithText("Clear Account Data").assertIsNotEnabled()
+        composeRule.onNodeWithText("Type CLEAR to confirm").performTextClearance()
+        composeRule.onNodeWithText("Type CLEAR to confirm").performTextInput("CLEAR")
+        composeRule.onNodeWithText("Clear Account Data").assertIsEnabled()
+        composeRule.onNodeWithText("Clear Account Data").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Approve Clear Account Data?").assertIsDisplayed()
+        composeRule.onNodeWithText("Approve & Clear").assertIsDisplayed()
+    }
+
+    @Test
+    fun testUi_clearAllHistoryDialog_requiresExactDELETE_andShowsFinalApproval() {
+        val vm = createManagedViewModel()
+        composeRule.setContent {
+            WalletoraTheme(themeMode = ThemeMode.DARK) {
+                ClearAllHistoryConfirmationDialog(
+                    state = WalletoraUiState(isReady = true),
+                    viewModel = vm,
+                    onDismiss = {},
+                    onCleared = {},
+                )
+            }
+        }
+
+        composeRule.waitUntil(timeoutMillis = 5_000L) {
+            ShadowLooper.idleMainLooper()
+            composeRule.onAllNodesWithText("Type DELETE to confirm").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        composeRule.onNodeWithText("Clear All History").assertIsNotEnabled()
+        composeRule.onNodeWithText("Type DELETE to confirm").performScrollTo().performTextInput("delete")
+        composeRule.onNodeWithText("Clear All History").assertIsNotEnabled()
+        composeRule.onNodeWithText("Type DELETE to confirm").performTextClearance()
+        composeRule.onNodeWithText("Type DELETE to confirm").performTextInput("DELETE")
+        composeRule.onNodeWithText("Clear All History").assertIsEnabled()
+        composeRule.onNodeWithText("Clear All History").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("Approve Clear All History?").assertIsDisplayed()
+        composeRule.onNodeWithText("Approve & Clear History").assertIsDisplayed()
     }
 }

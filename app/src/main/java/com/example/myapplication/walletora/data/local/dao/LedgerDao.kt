@@ -188,11 +188,20 @@ interface LedgerDao {
     )
     suspend fun getAllTransactionsForAccountRaw(accountId: String): List<TransactionWithPostings>
 
+    @Query("SELECT * FROM transaction_headers WHERE reversesTransactionId IN (:txIds)")
+    suspend fun getReversalHeadersForTransactions(txIds: List<String>): List<TransactionHeaderEntity>
+
     @Query("DELETE FROM ledger_postings WHERE transactionId IN (:txIds)")
     suspend fun deletePostingsForTransactions(txIds: List<String>)
 
     @Query("DELETE FROM transaction_headers WHERE id IN (:txIds)")
     suspend fun deleteHeadersByIds(txIds: List<String>)
+
+    @Query("DELETE FROM ledger_postings")
+    suspend fun deleteAllPostings()
+
+    @Query("DELETE FROM transaction_headers")
+    suspend fun deleteAllHeaders()
 
     @Query("UPDATE transaction_headers SET status = :status, updatedAtMillis = :updatedAt WHERE id = :id")
     suspend fun updateHeaderStatus(id: String, status: TransactionStatus, updatedAt: Long)

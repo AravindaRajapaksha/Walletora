@@ -653,6 +653,154 @@ fun PracticeModeManagementDialog(
     }
 }
 
+/**
+ * Full-screen confirmation workflow to permanently delete ALL transaction history in the active
+ * workspace while preserving every user Account (reset to LKR 0.00), Cards, Categories, Theme,
+ * Preferences, and Security settings.
+ * Requires typed `DELETE` + final user approval + fresh fingerprint verification when active.
+ */
+@Composable
+fun ClearAllHistoryConfirmationDialog(
+    state: WalletoraUiState,
+    viewModel: WalletoraViewModel,
+    onDismiss: () -> Unit,
+    onCleared: () -> Unit,
+) {
+    val semantic = WalletoraThemeTokens.semantic
+    val activity = LocalContext.current.findFragmentActivity()
+    val txCount = state.visibleTransactions.size
+    val accountCount = state.accounts.size
+    val receiptCount = state.attachments.size
+
+    var confirmText by rememberSaveable("clear_all_hist_confirm") { mutableStateOf("") }
+    var showFinalApprove by rememberSaveable("clear_all_hist_final") { mutableStateOf(false) }
+    var formSaved by rememberSaveable("clear_all_hist_saved") { mutableStateOf(false) }
+
+    val closeOnce = rememberOneShotClose(onDismiss)
+    val clearedOnce = rememberOneShotClose(onCleared)
+    val typedValid = confirmText.trim() == "DELETE"
+
+    WalletoraFullScreenFormDialog(
+        title = "Clear All History?",
+        subtitle = if (state.isPracticeMode) "Practice Mode workspace only" else "All transactions in active workspace",
+        primaryActionLabel = "Clear All History",
+        primaryActionEnabled = typedValid && !state.isSaving,
+        isSaving = state.isSaving,
+        hasUnsavedChanges = confirmText.isNotEmpty(),
+        formSaved = formSaved,
+        isDestructivePrimary = true,
+        onDismissConfirmed = closeOnce,
+        onPrimaryAction = {
+            if (typedValid) {
+                showFinalApprove = true
+            }
+        },
+    ) {
+        WalletoraCard(
+            modifier = Modifier.fillMaxWidth(),
+            containerColor = semantic.expenseContainer,
+            borderColor = semantic.expense.copy(alpha = 0.4f),
+        ) {
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, tint = semantic.expense)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        "This permanently deletes every recorded transaction and receipt in this workspace.",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = semantic.expense,
+                    )
+                    Text(
+                        "Your bank accounts, Cash Wallet, linked cards, categories, theme, and security settings stay intact — all account balances reset to ${com.example.myapplication.walletora.domain.model.Money.format(0L, state.prefs.currency)}.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = semantic.expense,
+                    )
+                }
+            }
+        }
+
+        WalletoraCard(modifier = Modifier.fillMaxWidth()) {
+            Text("Impact Summary", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(8.dp))
+            ImpactRow("Transactions to Delete", "$txCount", valueColor = semantic.expense, bold = true)
+            ImpactRow("Accounts Reset to 0.00", "$accountCount")
+            ImpactRow("Encrypted Receipts to Delete", "$receiptCount")
+        }
+
+        WalletoraCard(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Type DELETE in capital letters below to approve clearing transaction history.",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+            )
+            Spacer(Modifier.height(8.dp))
+            WalletoraTextField(
+                value = confirmText,
+                onValueChange = { confirmText = it },
+                label = "Type DELETE to confirm",
+                capitalization = KeyboardCapitalization.Characters,
+                errorMessage = if (confirmText.isNotBlank() && !typedValid) "Enter exact word DELETE in uppercase" else null,
+                imeAction = ImeAction.Done,
+            )
+            if (state.lockState.protectionActive) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Fresh fingerprint verification will be required after your final approval.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+        }
+    }
+
+    if (showFinalApprove) {
+        AlertDialog(
+            onDismissRequest = { showFinalApprove = false },
+            title = { Text("Approve Clear All History?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Permanently delete $txCount transaction(s) and reset all $accountCount account(s) to ${com.example.myapplication.walletora.domain.model.Money.format(0L, state.prefs.currency)}? This cannot be undone."
+                    )
+                    if (state.lockState.protectionActive) {
+                        Text(
+                            "Touch your fingerprint sensor when prompted to authorize this action.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError,
+                    ),
+                    onClick = {
+                        showFinalApprove = false
+                        viewModel.verifySensitiveAction(
+                            activity = activity,
+                            title = "Confirm Clear Transaction History",
+                            subtitle = "Verify fingerprint to permanently clear all transaction history",
+                            onApproved = {
+                                viewModel.clearAllTransactionHistory(
+                                    onSuccess = {
+                                        formSaved = true
+                                        clearedOnce()
+                                    },
+                                )
+                            },
+                        )
+                    },
+                ) { Text("Approve & Clear History") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showFinalApprove = false }) { Text("Cancel") }
+            },
+        )
+    }
+}
+
 @Composable
 private fun PreResetBackupPasswordDialog(
     uri: Uri,
