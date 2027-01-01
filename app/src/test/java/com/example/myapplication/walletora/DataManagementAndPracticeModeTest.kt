@@ -462,8 +462,13 @@ class DataManagementAndPracticeModeTest {
 
         val postedTxs = db.ledgerDao().getAllPostedTransactionsWithPostings()
         val accounts = db.coreDao().getAllAccounts()
-        val monthRange = DateRangeCalculator.resolvePreset(ReportDateRangePreset.THIS_MONTH)
-        val summary = ReportingCalculator.computeSummary(postedTxs, accounts, monthRange)
+        val range = DateRangeCalculator.resolvePreset(
+            preset = ReportDateRangePreset.CUSTOM,
+            today = today,
+            customStart = today.minusDays(15),
+            customEnd = today,
+        )
+        val summary = ReportingCalculator.computeSummary(postedTxs, accounts, range)
         assertEquals("Opening balance correction must never be counted as earned income", 0L, summary.earnedIncomeMinor)
         assertEquals(200_000L, summary.netRecognizedExpensesMinor)
 

@@ -201,6 +201,31 @@ fun TransactionHistoryScreen(
                 }
             }
 
+            if (viewModel != null && state.visibleTransactions.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = WalletoraSpacing.md, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "${filtered.size} of ${state.visibleTransactions.size} shown",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(
+                        onClick = { showClearAllHistoryDialog = true },
+                        colors = ButtonDefaults.textButtonColors(contentColor = semantic.expense),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    ) {
+                        Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Clear All History")
+                    }
+                }
+            }
+
             if (filtered.isEmpty()) {
                 Box(modifier = Modifier.fillMaxSize().padding(WalletoraSpacing.md), contentAlignment = Alignment.Center) {
                     WalletoraEmptyState(
@@ -402,6 +427,13 @@ fun TransactionDetailScreen(
                 subtitle = h.transactionType.displayName,
                 onBack = onBack,
                 actions = {
+                    IconButton(onClick = { showDeletePermanentlyConfirm = true }) {
+                        Icon(
+                            Icons.Rounded.DeleteForever,
+                            contentDescription = "Delete transaction permanently",
+                            tint = semantic.expense,
+                        )
+                    }
                     IconButton(
                         onClick = {
                             val summary = buildString {

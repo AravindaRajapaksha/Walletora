@@ -179,7 +179,13 @@ class FriendPaidAndSeparateSavingsTest {
         // Verify Expense Report recognizes LKR 2,000 total expense (1,500 Food + 500 Transport) & LKR 2,000 Loan Payable
         val posted = db.ledgerDao().observePostedTransactions().first()
         val accounts = db.coreDao().getAllAccounts()
-        val monthRange = DateRangeCalculator.resolvePreset(ReportDateRangePreset.THIS_MONTH, LocalDate.now())
+        val todayDate = LocalDate.now()
+        val monthRange = DateRangeCalculator.resolvePreset(
+            preset = ReportDateRangePreset.CUSTOM,
+            today = todayDate,
+            customStart = todayDate.minusDays(7),
+            customEnd = todayDate,
+        )
         val summaryBeforeRepay = ReportingCalculator.computeSummary(posted, accounts, monthRange)
         assertEquals(200_000L, summaryBeforeRepay.netRecognizedExpensesMinor)
         assertEquals(200_000L, summaryBeforeRepay.outstandingLoanPayablesMinor)

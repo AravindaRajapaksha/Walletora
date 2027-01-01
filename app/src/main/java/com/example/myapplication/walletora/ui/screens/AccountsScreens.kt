@@ -50,6 +50,8 @@ fun AccountsScreen(
     var showAddCardDialog by rememberSaveable { mutableStateOf(false) }
     var showArchived by rememberSaveable { mutableStateOf(false) }
     var repayCreditCardAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var clearAccountId by rememberSaveable { mutableStateOf<String?>(null) }
+    var deleteAccountId by rememberSaveable { mutableStateOf<String?>(null) }
 
     val semantic = WalletoraThemeTokens.semantic
     val currency = state.prefs.currency
@@ -187,6 +189,8 @@ fun AccountsScreen(
                     currency = currency,
                     hideBalances = hide,
                     onClick = { onOpenAccountDetail(wallet.account.id) },
+                    onClearData = { clearAccountId = wallet.account.id },
+                    onDeleteAccount = if (!wallet.account.isDefaultCashWallet) ({ deleteAccountId = wallet.account.id }) else null,
                 )
             }
 
@@ -214,6 +218,8 @@ fun AccountsScreen(
                         currency = currency,
                         hideBalances = hide,
                         onClick = { onOpenAccountDetail(bank.account.id) },
+                        onClearData = { clearAccountId = bank.account.id },
+                        onDeleteAccount = { deleteAccountId = bank.account.id },
                     )
                 }
             }
@@ -252,6 +258,8 @@ fun AccountsScreen(
                         hideBalances = hide,
                         onOpenDetail = { onOpenAccountDetail(cc.account.id) },
                         onRecordRepayment = { repayCreditCardAccountId = cc.account.id },
+                        onClearData = { clearAccountId = cc.account.id },
+                        onDeleteAccount = { deleteAccountId = cc.account.id },
                     )
                 }
             }
@@ -296,12 +304,43 @@ fun AccountsScreen(
                                 TextButton(onClick = { viewModel.restoreAccount(arch.account.id) }) {
                                     Text("Restore")
                                 }
+                                IconButton(onClick = { deleteAccountId = arch.account.id }) {
+                                    Icon(
+                                        Icons.Rounded.DeleteOutline,
+                                        contentDescription = "Delete ${arch.account.nickname}",
+                                        tint = semantic.expense,
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    clearAccountId?.let { targetId ->
+        ClearAccountDataConfirmationDialog(
+            accountId = targetId,
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { clearAccountId = null },
+            onCleared = { clearAccountId = null },
+        )
+    }
+
+    deleteAccountId?.let { targetId ->
+        DeleteAccountConfirmationDialog(
+            accountId = targetId,
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { deleteAccountId = null },
+            onArchiveInstead = {
+                deleteAccountId = null
+                onOpenAccountDetail(targetId)
+            },
+            onDeleted = { deleteAccountId = null },
+        )
     }
 
     if (showAddCardDialog) {
@@ -1052,9 +1091,14 @@ private fun AccountListCard(
     currency: String,
     hideBalances: Boolean,
     onClick: () -> Unit,
+    onClearData: (() -> Unit)? = null,
+    onDeleteAccount: (() -> Unit)? = null,
 ) {
     val acc = item.account
     val accentColor = Color(acc.colorHex)
+    val semantic = WalletoraThemeTokens.semantic
+    var showMenu by remember { mutableStateOf(false) }
+
     WalletoraCard(onClick = onClick) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -1111,6 +1155,58 @@ private fun AccountListCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
+            if (onClearData != null || onDeleteAccount != null) {
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Manage ${acc.nickname}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Open Account Details") },
+                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                onClick()
+                            },
+                        )
+                        if (onClearData != null) {
+                            DropdownMenuItem(
+                                text = { Text("Clear Account Data & History", color = semantic.expense) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = semantic.expense)
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onClearData()
+                                },
+                            )
+                        }
+                        if (onDeleteAccount != null) {
+                            DropdownMenuItem(
+                                text = { Text("Delete Account", color = semantic.expense) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = semantic.expense)
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onDeleteAccount()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -1122,6 +1218,8 @@ private fun CreditCardLiabilityCard(
     hideBalances: Boolean,
     onOpenDetail: () -> Unit,
     onRecordRepayment: () -> Unit,
+    onClearData: (() -> Unit)? = null,
+    onDeleteAccount: (() -> Unit)? = null,
 ) {
     val acc = item.account
     val semantic = WalletoraThemeTokens.semantic
@@ -1129,6 +1227,7 @@ private fun CreditCardLiabilityCard(
     val debt = item.displayBalanceMinor
     val available = item.availableCreditMinor ?: 0L
     val util = if (limit > 0L) (debt.toFloat() / limit.toFloat()).coerceIn(0f, 1f) else 0f
+    var showMenu by remember { mutableStateOf(false) }
 
     WalletoraCard(onClick = onOpenDetail) {
         Row(
@@ -1145,6 +1244,58 @@ private fun CreditCardLiabilityCard(
                 )
             }
             StatusPill("Liability", semantic.expenseContainer, semantic.expense)
+            if (onClearData != null || onDeleteAccount != null) {
+                Box {
+                    IconButton(
+                        onClick = { showMenu = true },
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            Icons.Rounded.MoreVert,
+                            contentDescription = "Manage ${acc.nickname}",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    DropdownMenu(
+                        expanded = showMenu,
+                        onDismissRequest = { showMenu = false },
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text("Open Card Details") },
+                            leadingIcon = { Icon(Icons.Rounded.OpenInNew, contentDescription = null) },
+                            onClick = {
+                                showMenu = false
+                                onOpenDetail()
+                            },
+                        )
+                        if (onClearData != null) {
+                            DropdownMenuItem(
+                                text = { Text("Clear Account Data & History", color = semantic.expense) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.CleaningServices, contentDescription = null, tint = semantic.expense)
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onClearData()
+                                },
+                            )
+                        }
+                        if (onDeleteAccount != null) {
+                            DropdownMenuItem(
+                                text = { Text("Delete Credit Card", color = semantic.expense) },
+                                leadingIcon = {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, tint = semantic.expense)
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    onDeleteAccount()
+                                },
+                            )
+                        }
+                    }
+                }
+            }
         }
         Spacer(Modifier.height(12.dp))
         Row(
@@ -1435,29 +1586,30 @@ fun AccountDetailScreen(
                             Text("Opening Bal.")
                         }
                     }
+                    if (isCredit) {
+                        Button(
+                            onClick = { showRepayCcDialog = true },
+                            shape = RoundedCornerShape(WalletoraRadius.input),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Text("Pay Card")
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        if (isCredit) {
-                            Button(
-                                onClick = { showRepayCcDialog = true },
-                                shape = RoundedCornerShape(WalletoraRadius.input),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text("Pay Card")
-                            }
+                        OutlinedButton(
+                            onClick = { showClearAccountDataDialog = true },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = semantic.expense),
+                            shape = RoundedCornerShape(WalletoraRadius.input),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Icon(Icons.Rounded.CleaningServices, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(if (acc.isDefaultCashWallet) "Clear Data & History" else "Clear Data", maxLines = 1)
                         }
                         if (!acc.isDefaultCashWallet) {
-                            OutlinedButton(
-                                onClick = {
-                                    if (acc.isArchived) viewModel.restoreAccount(acc.id) else showArchiveConfirm = true
-                                },
-                                shape = RoundedCornerShape(WalletoraRadius.input),
-                                modifier = Modifier.weight(1f),
-                            ) {
-                                Text(if (acc.isArchived) "Restore" else "Archive")
-                            }
                             OutlinedButton(
                                 onClick = { showDeleteAccountDialog = true },
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = semantic.expense),
@@ -1466,7 +1618,7 @@ fun AccountDetailScreen(
                             ) {
                                 Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("Delete")
+                                Text("Delete", maxLines = 1)
                             }
                         }
                     }
@@ -1535,8 +1687,8 @@ fun AccountDetailScreen(
             item {
                 SectionHeader(
                     title = "Account History (${accountTxs.size})",
-                    actionLabel = if (accountTxs.isNotEmpty()) "Clear Data" else null,
-                    onActionClick = if (accountTxs.isNotEmpty()) ({ showClearAccountDataDialog = true }) else null,
+                    actionLabel = if (accountTxs.isNotEmpty() || item.displayBalanceMinor != 0L) "Clear History" else null,
+                    onActionClick = if (accountTxs.isNotEmpty() || item.displayBalanceMinor != 0L) ({ showClearAccountDataDialog = true }) else null,
                 )
             }
             if (accountTxs.isEmpty()) {
